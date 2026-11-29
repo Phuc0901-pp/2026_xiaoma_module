@@ -1,0 +1,46 @@
+# Render Blueprint (Free Plan · Single Docker Web Service · Auto HTTPS)
+services:
+  - type: web
+    name: xiaoma-iso-erp
+    runtime: docker
+    dockerfilePath: ./Dockerfile.render
+    dockerContext: .
+    plan: free
+    region: singapore
+    autoDeploy: true
+    healthCheckPath: /health/live
+    envVars:
+      - key: XIAOMA_MODE
+        value: live
+      - key: XIAOMA_READ_ONLY_MODE
+        value: "true"
+      - key: XIAOMA_BASE_URL
+        value: https://backend-zs.farmapi.xiaomaiot.com
+      - key: XIAOMA_ALLOWED_HOST_SUFFIX
+        value: .xiaomaiot.com
+      - key: XIAOMA_SERVER_TIMEZONE
+        value: Asia/Shanghai
+      - key: XIAOMA_LOCAL_TIMEZONE
+        value: Asia/Ho_Chi_Minh
+      - key: XIAOMA_SYNC_INTERVAL_SEC
+        value: "15"
+      - key: SYNC_INTERVAL_SEC
+        value: "15"
+      - key: ERP_REQUIRE_API_KEY
+        value: "true"
+      - key: ERP_RATE_LIMIT_RPM
+        value: "300"
+      - key: XIAOMA_INBOUND_API_KEY
+        generateValue: true
+      - key: XIAOMA_WEBHOOK_SECRET
+        generateValue: true
+      - key: XIAOMA_ENCRYPTION_KEY
+        generateValue: true
+      - key: ERP_API_KEY
+        generateValue: true
+      - key: ERP_ENCRYPTION_KEY
+        generateValue: true
+      - key: XIAOMA_APPID
+        sync: false
+      - key: XIAOMA_APP_KEY
+        sync: false

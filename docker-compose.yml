@@ -1,0 +1,40 @@
+services:
+  xiaoma-bridge:
+    build:
+      context: ./services/xiaoma-bridge
+    environment:
+      XIAOMA_MODE: ${XIAOMA_MODE:-demo}
+      XIAOMA_READ_ONLY_MODE: ${XIAOMA_READ_ONLY_MODE:-true}
+      XIAOMA_INBOUND_API_KEY: ${XIAOMA_INBOUND_API_KEY:-dev-bridge-api-key-change-me}
+      XIAOMA_SYNC_INTERVAL_SEC: ${XIAOMA_SYNC_INTERVAL_SEC:-15}
+      XIAOMA_SQLITE_PATH: /data/bridge_state.db
+    ports:
+      - "8002:8002"
+    volumes:
+      - bridge_data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health/ready')"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  erp-platform:
+    build:
+      context: ./services/erp-platform
+    depends_on:
+      xiaoma-bridge:
+        condition: service_healthy
+    environment:
+      ERP_PORT: 8080
+      BRIDGE_BASE_URL: http://xiaoma-bridge:8002
+      BRIDGE_API_KEY: ${XIAOMA_INBOUND_API_KEY:-dev-bridge-api-key-change-me}
+      SYNC_INTERVAL_SEC: ${SYNC_INTERVAL_SEC:-10}
+      ERP_DATA_FILE_PATH: /data/erp_state.json
+    ports:
+      - "8089:8080"
+    volumes:
+      - erp_data:/data
+
+volumes:
+  bridge_data:
+  erp_data:

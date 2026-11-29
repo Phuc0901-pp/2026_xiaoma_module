@@ -1,0 +1,98 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: xiaoma_postgres
+    restart: unless-stopped
+    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "work_mem=4MB", "-c", "max_connections=60"]
+    env_file:
+      - ./.env.prod
+    volumes:
+      - ./db/migrations:/docker-entrypoint-initdb.d:ro
+      - synology_pg_data:/var/lib/postgresql/data
+    networks:
+      - agtech_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER:-agtech_admin}\" -d \"$${POSTGRES_DB:-XiaomaAgtech_db}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  xiaoma-bridge:
+    build:
+      context: ./services/xiaoma-bridge
+    container_name: xiaoma_bridge
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - ./.env.prod
+    environment:
+      XIAOMA_SQLITE_PATH: /data/bridge_state.db
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+    volumes:
+      - synology_bridge_data:/data
+    networks:
+      - agtech_internal
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health/ready')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  erp-platform:
+    build:
+      context: ./services/erp-platform
+    container_name: xiaoma_erp
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      xiaoma-bridge:
+        condition: service_healthy
+    env_file:
+      - ./.env.prod
+    environment:
+      ERP_PORT: 8080
+      BRIDGE_BASE_URL: http://xiaoma-bridge:8002
+      ERP_DATA_FILE_PATH: /data/erp_state.json
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+    ports:
+      # Loopback-only for Synology DSM Control Panel -> Login Portal -> Reverse Proxy
+      - "127.0.0.1:8089:8080"
+    volumes:
+      - synology_erp_data:/data
+    networks:
+      - agtech_internal
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:8080/health/live || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  cloudflared:
+    profiles:
+      - tunnel
+    image: cloudflare/cloudflared:latest
+    container_name: xiaoma_cloudflared
+    restart: unless-stopped
+    depends_on:
+      erp-platform:
+        condition: service_healthy
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
+    networks:
+      - agtech_internal
+
+volumes:
+  synology_pg_data:
+  synology_bridge_data:
+  synology_erp_data:
+
+networks:
+  agtech_internal:
+    driver: bridge

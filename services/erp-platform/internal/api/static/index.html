@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Module Xiaoma — ISO AgTech Telemetry &amp; Operations</title>
+  <link rel="icon" type="image/png" href="/img/logo.png" />
+  <link rel="apple-touch-icon" href="/img/logo.png" />
+  <link rel="stylesheet" href="/vendor/leaflet.min.css" />
+  <link rel="stylesheet" href="/css/tokens.css" />
+  <link rel="stylesheet" href="/css/app.css" />
+  <link rel="stylesheet" href="/css/sidebar-u417.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <div class="ux u417">
+      <aside class="u417-sb" aria-label="Sidebar">
+        <div class="u417-hd">
+          <span class="u417-mk" aria-hidden="true"><img src="/img/logo.png" alt="Module Xiaoma" class="u417-logo-img" /></span>
+          <div class="u417-brand-copy u417-lb">
+            <b>Module Xiaoma</b>
+            <span class="u417-sub">ISA-101 · ISO 42010 / 27001</span>
+          </div>
+        </div>
+
+        <ul class="u417-nav">
+          <li class="u417-pl" aria-hidden="true"></li>
+          <li class="u417-sec" aria-hidden="true"><span class="u417-lb">Operations</span></li>
+          <li><button type="button" class="u417-it nav-item active" data-tab="overview" aria-current="page"><i data-lucide="layout-dashboard" aria-hidden="true"></i><span class="u417-lb">Executive Overview</span></button></li>
+          <li><button type="button" class="u417-it nav-item" data-tab="telemetry"><i data-lucide="activity" aria-hidden="true"></i><span class="u417-lb">IoT Telemetry</span></button></li>
+          <li><button type="button" class="u417-it nav-item" data-tab="forecast"><i data-lucide="cloud-sun-rain" aria-hidden="true"></i><span class="u417-lb">Weather Forecast</span></button></li>
+          <li class="u417-sec" aria-hidden="true"><span class="u417-lb">Geospatial &amp; Assets</span></li>
+          <li><button type="button" class="u417-it nav-item" data-tab="fields"><i data-lucide="satellite" aria-hidden="true"></i><span class="u417-lb">Geo Fields &amp; Satellite</span></button></li>
+          <li><button type="button" class="u417-it nav-item" data-tab="assets"><i data-lucide="tractor" aria-hidden="true"></i><span class="u417-lb">Assets &amp; Providers</span></button></li>
+          <li class="u417-sec" aria-hidden="true"><span class="u417-lb">API Modules &amp; Governance</span></li>
+          <li><button type="button" class="u417-it nav-item" data-tab="api-module"><i data-lucide="cpu" aria-hidden="true"></i><span class="u417-lb">API Module Device</span></button></li>
+          <li><button type="button" class="u417-it nav-item" data-tab="incidents"><i data-lucide="bell-ring" aria-hidden="true"></i><span class="u417-lb">Alerts &amp; Incidents</span><span id="u417IncidentBadge" class="u417-bd" aria-hidden="true" hidden>0</span></button></li>
+          <li><button type="button" class="u417-it nav-item" data-tab="audit"><i data-lucide="shield-check" aria-hidden="true"></i><span class="u417-lb">Security &amp; Audit Trail</span></button></li>
+        </ul>
+
+        <div class="u417-ft">
+          <div class="iso-pill"><i data-lucide="lock" aria-hidden="true"></i><span class="u417-lb">Read-Only Live Sync</span></div>
+          <div id="syncMeta" class="tabular-nums u417-lb">Syncs: 0 | Bridge: INIT</div>
+          <button id="logoutBtn" type="button" class="u417-it u417-logout" title="Đăng xuất tài khoản">
+            <i data-lucide="log-out" aria-hidden="true"></i><span class="u417-lb">Đăng xuất</span>
+          </button>
+        </div>
+
+        <button class="u417-tg" type="button" aria-expanded="true" aria-label="Collapse sidebar">
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 2.5 4 6l3.5 3.5" /></svg>
+        </button>
+      </aside>
+    </div>
+    <div id="u417Backdrop" class="u417-backdrop" aria-hidden="true"></div>
+
+    <main class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="mobileMenuBtn" type="button" class="btn btn-ghost mobile-menu-btn" aria-label="Open navigation menu" aria-expanded="false" aria-controls="u417-erp-sb">
+            <i data-lucide="menu"></i>
+          </button>
+          <label for="projectSelect" class="sr-only">Project</label>
+          <select id="projectSelect" class="select-input"></select>
+          <button id="quickSearchBtn" class="btn btn-ghost" aria-label="Quick Search">
+            <i data-lucide="search"></i><span>Quick Search</span><span class="kbd-hint">Ctrl+K</span>
+          </button>
+          <span id="sseStatus" class="status-pill connecting"><i data-lucide="radio"></i><span>SSE CONNECTING</span></span>
+        </div>
+        <div class="topbar-right">
+          <button id="syncBtn" class="btn btn-primary" aria-label="Sync Now">
+            <i data-lucide="refresh-cw"></i><span>Sync Now</span>
+          </button>
+          <button id="themeBtn" class="btn btn-ghost" aria-label="Toggle Theme" title="Toggle Dark Control Room / Light Mode">
+            <i data-lucide="sun-moon"></i><span>Theme</span>
+          </button>
+        </div>
+      </header>
+
+      <div id="errorBanner" class="error-banner" style="display:none;"></div>
+
+      <!-- TAB 1: 3-STEP CASCADING COMMAND CENTER (VENDOR -> PRODUCT -> LIVE DATA) -->
+      <section id="tab-overview" class="tab-panel active">
+        <div class="kpi-grid" id="kpiGrid"></div>
+
+        <div id="cascadeBreadcrumb" class="breadcrumb-bar">
+          <i data-lucide="git-branch" style="width:15px;height:15px;color:var(--accent)"></i>
+          <span>Loading vendor &amp; product hierarchy...</span>
+        </div>
+
+        <!-- STEP 1: AXISTECH WORKSPACE SELECTION -->
+        <div class="cascade-step">
+          <div class="cascade-head">
+            <div class="cascade-title">
+              <span class="step-badge">STEP 1</span>
+              <i data-lucide="building-2" style="width:18px;height:18px;color:var(--accent)"></i>
+              <span>Chọn Không gian dự án Xiaoma (Project Workspace)</span>
+            </div>
+            <span class="kpi-sub">Chọn dự án để tải toàn bộ thiết bị sở hữu &amp; trạng thái kết nối</span>
+          </div>
+          <div id="vendorGrid" class="vendor-grid"></div>
+        </div>
+
+        <!-- STEP 2: ACTIVE & OWNED DEVICES SELECTION -->
+        <div class="cascade-step">
+          <div class="cascade-head">
+            <div class="cascade-title">
+              <span class="step-badge">STEP 2</span>
+              <i data-lucide="cpu" style="width:18px;height:18px;color:var(--accent)"></i>
+              <span>Các thiết bị hoạt động (Owned &amp; Active Devices)</span>
+            </div>
+            <span id="productCountBadge" class="badge badge-info">0 / 0 hoạt động</span>
+          </div>
+          <div id="productList" class="product-grid"></div>
+        </div>
+
+        <!-- STEP 3: LIVE DATA & REAL-TIME GRAPH FOR SELECTED PRODUCT -->
+        <div id="productDetailPanel" class="cascade-step">
+          <div class="cascade-head">
+            <div class="cascade-title">
+              <span class="step-badge">STEP 3</span>
+              <i data-lucide="line-chart" style="width:18px;height:18px;color:var(--accent)"></i>
+              <span id="detailTitle">Live Telemetry &amp; Real-Time Graph</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="live-chart-badge"><i data-lucide="activity" style="width:13px;height:13px"></i>REAL-TIME STREAM</span>
+              <button id="detailInspectBtn" class="btn btn-ghost btn-sm"><i data-lucide="sliders-horizontal"></i> Full Inspector</button>
+            </div>
+          </div>
+
+          <div id="detailMetaHeader" style="margin-bottom:12px;"></div>
+          <div id="detailKpiMetrics" class="metric-grid" style="margin-bottom:14px;"></div>
+
+          <div class="card" style="background:var(--surface-2);margin-bottom:14px;">
+            <div class="card-header">
+              <h3><i data-lucide="layout-grid"></i><span>Component Graphs Breakdown (Every Metric Stream)</span></h3>
+              <div id="productMetricPills" class="metric-pills"></div>
+            </div>
+            <div id="componentChartsGrid" class="component-charts-grid" style="margin-bottom:12px;"></div>
+            <div style="border-top:1px solid var(--border);padding-top:12px;margin-top:4px;">
+              <div style="font-size:0.8rem;color:var(--muted);margin-bottom:8px;display:flex;align-items:center;gap:6px;">
+                <i data-lucide="trending-up" style="width:14px;height:14px;color:var(--accent)"></i>
+                <span>Pinned Primary Component Stream (Single-Scale View)</span>
+              </div>
+              <div class="chart-wrap">
+                <canvas id="productRealtimeCanvas" class="erp-canvas"></canvas>
+                <div id="productRealtimeTooltip" class="chart-tooltip"></div>
+              </div>
+            </div>
+          </div>
+
+          <div id="detailSoilProfile" style="display:none;margin-bottom:14px;"></div>
+          <div id="detailAlertsBox" class="stack-list"></div>
+        </div>
+
+        <div class="hero-split">
+          <div class="card">
+            <div class="card-header">
+              <h3><i data-lucide="globe"></i><span>Farm Command Google Satellite Map</span></h3>
+              <div class="map-btn-group" data-map-target="overview">
+                <button class="map-chip active" data-layer="satellite">Satellite</button>
+                <button class="map-chip" data-layer="hybrid">Hybrid</button>
+                <button class="map-chip" data-layer="terrain">Terrain</button>
+                <button class="map-chip" data-layer="roadmap">Map</button>
+                <button class="map-chip" data-fit="1"><i data-lucide="maximize-2"></i>Fit</button>
+              </div>
+            </div>
+            <div id="overviewMap" class="map-canvas"></div>
+            <div class="map-footer">
+              <span id="overviewCoords" class="mono">GPS: Hover map</span>
+              <span>Click any Lucide sensor pin to inspect telemetry</span>
+            </div>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:16px;">
+            <div class="card">
+              <div class="card-header">
+                <h3><i data-lucide="thermometer-sun"></i><span>Live Weather Station Snapshot</span></h3>
+                <span class="badge badge-info">UTC+7 (VN)</span>
+              </div>
+              <div id="weatherOverview" class="metric-grid"></div>
+            </div>
+            <div class="card">
+              <div class="card-header">
+                <h3><i data-lucide="shield-check"></i><span>ISO Compliance Posture</span></h3>
+                <span class="badge badge-ok">VERIFIED</span>
+              </div>
+              <div id="isoGrid" class="iso-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h3><i data-lucide="list"></i><span>Các thiết bị hoạt động &amp; Sở hữu (Device Fleet Roster)</span></h3>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table mobile-cards">
+              <thead>
+                <tr>
+                  <th>Device</th>
+                  <th>External ID</th>
+                  <th>Source</th>
+                  <th>Comm</th>
+                  <th>Power (On/Off)</th>
+                  <th>Telemetry</th>
+                  <th>Battery / Signal</th>
+                  <th>Last Reported (UTC+7)</th>
+                </tr>
+              </thead>
+              <tbody id="overviewDevicesBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: WEATHER FORECAST -->
+      <section id="tab-forecast" class="tab-panel">
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <h3><i data-lucide="cloud-sun"></i><span>MET Norway — Current Conditions</span></h3>
+              <span id="metStatusBadge" class="badge badge-info">CHECKING</span>
+            </div>
+            <div id="metLocationMeta" class="token-meta"></div>
+            <div id="metCurrentGrid" class="metric-grid"></div>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <h3><i data-lucide="wind"></i><span>Jane's Weather &amp; Spray Conditions</span></h3>
+              <span id="janesStatusBadge" class="badge badge-warn">DISCONNECTED</span>
+            </div>
+            <div id="janesBody" class="stack-list"></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-header">
+            <h3><i data-lucide="calendar-days"></i><span>Extended Forecast Outlook (MET Norway)</span></h3>
+          </div>
+          <div id="forecastDaysGrid" class="forecast-days-grid"></div>
+        </div>
+        <div class="card">
+          <div class="card-header">
+            <h3><i data-lucide="trending-up"></i><span>Hourly Temperature &amp; Rainfall Forecast Chart</span></h3>
+          </div>
+          <div class="chart-wrap">
+            <canvas id="forecastCanvas" class="erp-canvas"></canvas>
+            <div id="forecastTooltip" class="chart-tooltip"></div>
+          </div>
+          <div style="margin-top:16px;">
+            <div class="forecast-section-head">
+              <h4 style="font-size:0.9rem;display:flex;align-items:center;gap:7px;">
+                <i data-lucide="layout-grid" style="width:16px;height:16px;color:var(--accent)"></i>
+                <span>Split Hourly Forecast Component Graphs (Temp · Feels Like · Rain · RH · Wind · Pressure · Cloud · UV)</span>
+              </h4>
+              <span class="badge badge-info">ISO 80000 Multi-Scale · Color Weather Symbols</span>
+            </div>
+            <div id="forecastSymbolStrip" class="forecast-symbol-strip"></div>
+            <div id="forecastComponentCharts" class="component-charts-grid"></div>
+          </div>
+          <div class="table-wrap" style="margin-top:12px;">
+            <table class="data-table compact mobile-cards">
+              <thead>
+                <tr>
+                  <th>Time (UTC+7)</th><th>Temp (°C)</th><th>Feels (°C)</th><th>RH (%)</th>
+                  <th>Pressure (hPa)</th><th>Wind (km/h)</th><th>Rain 1h (mm)</th><th>Cloud (%)</th><th>UV</th><th>Symbol</th>
+                </tr>
+              </thead>
+              <tbody id="forecastStepsBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: IOT TELEMETRY -->
+      <section id="tab-telemetry" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <h3><i data-lucide="cpu"></i><span>Real-Time Sensor Cards (Click to Inspect or Graph)</span></h3>
+          </div>
+          <div id="telemetryCards" class="telemetry-cards"></div>
+        </div>
+        <div class="card">
+          <div class="card-header">
+            <h3><i data-lucide="line-chart"></i><span>Multi-Metric Real-Time Station Trend</span></h3>
+          </div>
+          <div class="chart-wrap">
+            <canvas id="trendCanvas" class="erp-canvas"></canvas>
+            <div id="trendTooltip" class="chart-tooltip"></div>
+          </div>
+          <div style="margin-top:16px;">
+            <h4 style="font-size:0.86rem;margin-bottom:10px;display:flex;align-items:center;gap:6px;">
+              <i data-lucide="layout-grid" style="width:15px;height:15px;color:var(--accent)"></i>
+              <span>All Telemetry Components (Per-Metric Real-Time Graphs Across Active Devices)</span>
+            </h4>
+            <div id="telemetryComponentCharts" class="component-charts-grid"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: GEO FIELDS & FULL GOOGLE SATELLITE WORKSPACE -->
+      <section id="tab-fields" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <h3><i data-lucide="satellite"></i><span>Full-Screen Google Satellite &amp; GeoJSON Paddock Explorer</span></h3>
+            <div class="header-actions">
+              <div class="map-btn-group" data-map-target="full">
+                <button class="map-chip active" data-layer="satellite">Satellite</button>
+                <button class="map-chip" data-layer="hybrid">Hybrid</button>
+                <button class="map-chip" data-layer="terrain">Terrain</button>
+                <button class="map-chip" data-layer="roadmap">Roadmap</button>
+                <button class="map-chip" data-fit="1"><i data-lucide="maximize-2"></i>Fit</button>
+              </div>
+              <label class="map-chip"><input type="checkbox" id="chkFields" checked /> Fields</label>
+              <label class="map-chip"><input type="checkbox" id="chkDevices" checked /> Sensors</label>
+              <label class="map-chip"><input type="checkbox" id="chkAssets" checked /> Assets</label>
+            </div>
+          </div>
+          <div id="fullMap" class="map-canvas map-full"></div>
+          <div class="map-footer">
+            <span id="fullCoords" class="mono">GPS: Hover satellite map</span>
+            <span>Tiles: Google Satellite / Hybrid / Terrain / Roadmap</span>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-header"><h3><i data-lucide="map-pin"></i><span>Registered Farm Fields &amp; Sites</span></h3></div>
+          <div id="fieldsList" class="stack-list"></div>
+        </div>
+      </section>
+
+      <!-- TAB 5: ASSETS & PROVIDERS -->
+      <section id="tab-assets" class="tab-panel">
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header"><h3><i data-lucide="tractor"></i><span>Physical Assets Registry</span></h3></div>
+            <div class="table-wrap">
+              <table class="data-table mobile-cards">
+                <thead>
+                  <tr><th>Asset</th><th>Type</th><th>Make / Model</th><th>Capacity / Plate</th><th>GPS Position</th></tr>
+                </thead>
+                <tbody id="assetsBody"></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-header"><h3><i data-lucide="plug-zap"></i><span>Connected Data Providers</span></h3></div>
+            <div id="providersList" class="stack-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 6: ALERTS & INCIDENTS -->
+      <section id="tab-incidents" class="tab-panel">
+        <div class="card">
+          <div class="card-header"><h3><i data-lucide="siren"></i><span>ERP Incident Workflow (OPEN &rarr; ACKNOWLEDGED &rarr; RESOLVED)</span></h3></div>
+          <div class="table-wrap">
+            <table class="data-table mobile-cards">
+              <thead>
+                <tr><th>Policy</th><th>Device</th><th>Severity</th><th>Status</th><th>Message</th><th>Actions</th></tr>
+              </thead>
+              <tbody id="incidentsBody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header"><h3><i data-lucide="sliders-horizontal"></i><span>Upstream Alert Policies</span></h3></div>
+            <div class="table-wrap">
+              <table class="data-table mobile-cards">
+                <thead><tr><th>Policy</th><th>Device</th><th>Priority</th><th>Status</th><th>Window</th></tr></thead>
+                <tbody id="policiesBody"></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-header"><h3><i data-lucide="history"></i><span>Alert Delivery History (Latest)</span></h3></div>
+            <div class="table-wrap">
+              <table class="data-table compact mobile-cards">
+                <thead><tr><th>Time (UTC+7)</th><th>Policy / Title</th><th>Device</th><th>Condition</th><th>Status</th><th>Notif</th></tr></thead>
+                <tbody id="alertHistoryBody"></tbody>
+              </table>
+            </div>
+            <div id="alertHistoryPagination" class="table-pagination"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 7: API MODULE DEVICE (DEVICES + FORECAST LOCATION + 1 DATA / 1 GRAPH + 10 ROWS/PAGE) -->
+      <section id="tab-api-module" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+              <h3><i data-lucide="cpu"></i><span>API Module Device</span></h3>
+              <div class="api-module-mode-tabs">
+                <button type="button" class="mode-tab-btn active" data-api-mode="devices"><i data-lucide="hard-drive"></i><span>Devices</span></button>
+                <button type="button" class="mode-tab-btn" data-api-mode="forecast"><i data-lucide="cloud-sun-rain"></i><span>Forecast</span></button>
+              </div>
+            </div>
+            <span id="apiModuleLocationBadge" class="badge badge-info">Locating...</span>
+          </div>
+
+          <div id="apiModuleDeviceControls" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+            <label for="apiModuleDeviceSelect" class="sr-only">Device</label>
+            <select id="apiModuleDeviceSelect" class="select-input"></select>
+            <div id="apiModuleMetricPills" class="metric-pills"></div>
+          </div>
+
+          <div id="apiModuleForecastControls" style="display:none;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+            <div id="apiModuleForecastMetricPills" class="metric-pills"></div>
+          </div>
+
+          <div id="apiModuleShareBar" class="module-share-bar">
+            <div class="share-url-group">
+              <span class="badge badge-info">REST API</span>
+              <code id="apiModuleApiUrlPreview" class="share-url-chip">/api/tbsgagtech/v1/modules/...</code>
+              <button type="button" id="copyApiUrlBtn" class="btn btn-ghost btn-sm"><i data-lucide="copy"></i><span>Copy API URL</span></button>
+            </div>
+            <div class="share-url-group">
+              <span class="badge badge-ok">ISO PAGE</span>
+              <code id="apiModulePageUrlPreview" class="share-url-chip">/tbsgagtech/v1/modules/...</code>
+              <button type="button" id="copyPageUrlBtn" class="btn btn-ghost btn-sm"><i data-lucide="link"></i><span>Copy Page URL</span></button>
+              <button type="button" id="copyEmbedUrlBtn" class="btn btn-ghost btn-sm"><i data-lucide="code-2"></i><span>Copy Embed (?embed=1)</span></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="map-toolbar">
+            <h3 style="font-size:0.95rem;display:flex;align-items:center;gap:7px;">
+              <i data-lucide="map-pin" style="width:16px;height:16px;color:var(--accent)"></i>
+              <span id="apiModuleMapTitle">Active Device &amp; Target Geolocation</span>
+            </h3>
+            <div class="map-btn-group" data-map-target="apimodule">
+              <button class="map-chip active" data-layer="satellite">Satellite</button>
+              <button class="map-chip" data-layer="hybrid">Hybrid</button>
+              <button class="map-chip" data-layer="terrain">Terrain</button>
+              <button class="map-chip" data-layer="roadmap">Roadmap</button>
+              <button class="map-chip" data-fit="1"><i data-lucide="maximize-2"></i>Fit</button>
+            </div>
+          </div>
+          <div id="apiModuleMap" class="map-canvas" style="height:310px;"></div>
+          <div class="map-footer">
+            <span id="apiModuleCoords" class="mono">GPS: Hover satellite map</span>
+            <span id="apiModuleGeoSummary" class="mono">WGS84 Verified</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h3 id="apiModuleMetricTitle"><i data-lucide="table"></i><span>1 Data + 1 Graph — Single-Scale ISO Telemetry</span></h3>
+            <div id="apiModuleMetricStats" class="component-chart-stats tabular-nums"></div>
+          </div>
+          <div class="api-module-pair-grid">
+            <div>
+              <div class="table-wrap">
+                <table class="data-table compact tabular-nums mobile-cards">
+                  <thead id="apiModuleTableHead"></thead>
+                  <tbody id="apiModuleTableBody"></tbody>
+                </table>
+              </div>
+              <div id="apiModulePagination" class="table-pagination"></div>
+            </div>
+            <div class="component-chart-card">
+              <div class="component-chart-head">
+                <strong id="apiModuleChartHeader" style="font-size:0.88rem;">Single-Metric Time-Series Graph</strong>
+                <span id="apiModuleChartBadge" class="badge badge-info tabular-nums">-</span>
+              </div>
+              <div class="chart-wrap">
+                <canvas id="apiModuleChartCanvas" class="erp-canvas" style="height:290px;"></canvas>
+                <div id="apiModuleChartTooltip" class="chart-tooltip"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 8: ISO 27001 SECURITY, ENCRYPTION & HASH-CHAINED AUDIT TRAIL -->
+      <section id="tab-audit" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <h3><i data-lucide="lock"></i><span>ISO 27001 Cryptographic &amp; Security Posture</span></h3>
+            <span id="securityOverallBadge" class="badge badge-ok">VERIFIED</span>
+          </div>
+          <div id="securityPostureGrid" class="metric-grid"></div>
+        </div>
+        <div class="card">
+          <div class="card-header"><h3><i data-lucide="shield-check"></i><span>Tamper-Evident SHA-256 Hash-Chained Audit Trail</span></h3></div>
+          <div class="table-wrap">
+            <table class="data-table mobile-cards">
+              <thead>
+                <tr><th>Timestamp (UTC+7)</th><th>Actor</th><th>Action</th><th>Resource</th><th>Correlation ID</th><th>Chain Hash</th><th>Details</th></tr>
+              </thead>
+              <tbody id="auditBody"></tbody>
+            </table>
+          </div>
+          <div id="auditPagination" class="table-pagination"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- L3 SLIDE-OVER DEVICE INSPECTOR DRAWER -->
+  <div id="deviceDrawer" class="drawer-backdrop" role="dialog" aria-modal="true" aria-label="Device Inspector">
+    <div class="drawer-panel">
+      <div class="drawer-head">
+        <strong style="display:flex;align-items:center;gap:8px;"><i data-lucide="cpu"></i> Device Inspector</strong>
+        <button id="closeDrawerBtn" class="btn btn-ghost btn-sm"><i data-lucide="x"></i> Close</button>
+      </div>
+      <div id="drawerBody" style="display:flex;flex-direction:column;gap:14px;"></div>
+    </div>
+  </div>
+
+  <!-- CTRL+K QUICK SEARCH MODAL -->
+  <div id="searchModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Quick Search">
+    <div class="modal-card">
+      <div style="display:flex;align-items:center;gap:8px;">
+        <i data-lucide="search" style="color:var(--accent)"></i>
+        <input id="quickSearchInput" type="search" class="text-input" style="flex:1;" placeholder="Search vendors, products, fields, assets, or policies..." />
+        <button id="closeSearchBtn" class="btn btn-ghost btn-sm">Esc</button>
+      </div>
+      <div id="searchResults" class="search-results"></div>
+    </div>
+  </div>
+
+  <script src="/vendor/leaflet.min.js"></script>
+  <script src="/vendor/lucide.min.js"></script>
+  <script src="/js/icons.js"></script>
+  <script src="/js/map-engine.js"></script>
+  <script src="/js/charts.js"></script>
+  <script src="/js/inspector.js"></script>
+  <script src="/js/sidebar-u417.js"></script>
+  <script src="/js/ui-guard.js"></script>
+  <script src="/js/app.js"></script>
+</body>
+</html>

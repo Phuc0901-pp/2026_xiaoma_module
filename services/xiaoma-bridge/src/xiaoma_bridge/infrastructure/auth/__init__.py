@@ -1,0 +1,1 @@
+"""Xiaoma authentication adapters."""
