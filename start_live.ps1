@@ -21,7 +21,23 @@ if (-not (Test-Path $PyExe)) {
     throw "Python venv not found at $PyExe"
 }
 if (-not (Test-Path $ErpExe)) {
-    throw "ERP binary not found at $ErpExe (build with: go build -o erp-server.exe ./cmd/erp-server)"
+    Write-Host "[0/3] erp-server.exe not found -> building Go ISO ERP binary..." -ForegroundColor Yellow
+    if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
+        throw "ERP binary not found at $ErpExe and 'go' CLI is not available"
+    }
+    $sharedGopath = Join-Path (Split-Path -Parent $RootDir) "axisstream_erp_platform\services\erp-platform\.gopath"
+    if (-not $env:GOPATH -and (Test-Path $sharedGopath)) {
+        $env:GOPATH = $sharedGopath
+    }
+    Push-Location $ErpDir
+    try {
+        go build -o erp-server.exe ./cmd/erp-server
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path $ErpExe)) {
+            throw "Failed to build $ErpExe"
+        }
+    } finally {
+        Pop-Location
+    }
 }
 
 Write-Host "==================================================================" -ForegroundColor Cyan
