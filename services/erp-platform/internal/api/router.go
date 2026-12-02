@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/tanbaocorp/xiaoma-erp/internal/security"
 )
 
 //go:embed static
@@ -76,8 +78,49 @@ func NewRouter(h *Handler, log *slog.Logger) http.Handler {
 	return NewRouterWithOptions(h, log, RouterSecurityOptions{RateLimitRPM: 300})
 }
 
+func resolveModulePageResourceName(h *Handler, reqPath string) string {
+	switch {
+	case strings.HasPrefix(reqPath, "/tbsgagtech/v1/modules/devices/"):
+		tok := strings.Trim(strings.TrimPrefix(reqPath, "/tbsgagtech/v1/modules/devices/"), "/")
+		if h != nil && h.tokens != nil && h.store != nil {
+			if pid, did, err := h.tokens.DecodeDeviceToken(tok); err == nil {
+				for _, d := range h.store.GetDevices(pid) {
+					if d.ID == did && d.Name != "" {
+						return d.Name
+					}
+				}
+			}
+		}
+		return tokenShortLabel(tok, reqPath)
+	case strings.HasPrefix(reqPath, "/tbsgagtech/v1/modules/forecast/"):
+		tok := strings.Trim(strings.TrimPrefix(reqPath, "/tbsgagtech/v1/modules/forecast/"), "/")
+		if h != nil && h.tokens != nil && h.store != nil {
+			if pid, _, _, err := h.tokens.DecodeForecastToken(tok); err == nil {
+				if bundle := h.store.GetForecast(pid); bundle != nil && bundle.MetNorway.Location != nil && bundle.MetNorway.Location.Name != "" {
+					return bundle.MetNorway.Location.Name
+				}
+				return pid + " Forecast"
+			}
+		}
+		return tokenShortLabel(tok, reqPath)
+	default:
+		return reqPath
+	}
+}
+
 // NewRouterWithOptions builds the Xiaoma ERP HTTP mux with custom ISO 27001 middleware options.
 func NewRouterWithOptions(h *Handler, log *slog.Logger, opts RouterSecurityOptions) http.Handler {
+	if opts.SessionVerifier == nil && h != nil && h.auth != nil {
+		opts.SessionVerifier = func(r *http.Request) bool {
+			cookie, err := r.Cookie(security.SessionCookieName)
+			if err != nil {
+				return false
+			}
+			_, ok := h.auth.VerifySession(cookie.Value)
+			return ok
+		}
+	}
+
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /health/live", h.HealthLive)
@@ -109,6 +152,16 @@ func NewRouterWithOptions(h *Handler, log *slog.Logger, opts RouterSecurityOptio
 	mux.HandleFunc("POST /api/erp/v1/mqtt/ingest", h.PostMQTTIngest)
 	mux.HandleFunc("GET /api/erp/v1/events", h.StreamEvents)
 
+	// Phase 2 Governance APIs (Token Rotation, Hybrid MAC/Fingerprint Access Tracking, Daily Reports)
+	mux.HandleFunc("GET /api/erp/v1/tokens/policy", h.GetTokensPolicy)
+	mux.HandleFunc("POST /api/erp/v1/tokens/policy", h.PostTokensPolicy)
+	mux.HandleFunc("POST /api/erp/v1/tokens/rotate", h.PostTokensRotate)
+	mux.HandleFunc("GET /api/erp/v1/access/summary", h.GetAccessSummary)
+	mux.HandleFunc("GET /api/erp/v1/access/devices", h.GetAccessDevices)
+	mux.HandleFunc("GET /api/erp/v1/access/logs", h.GetAccessLogs)
+	mux.HandleFunc("GET /api/erp/v1/reports/daily", h.GetDailyReports)
+	mux.HandleFunc("POST /api/erp/v1/reports/send-now", h.PostDailyReportSendNow)
+
 	// ISO Authentication API & Login Page
 	mux.HandleFunc("POST /api/auth/login", h.PostAuthLogin)
 	mux.HandleFunc("POST /api/auth/logout", h.PostAuthLogout)
@@ -124,8 +177,19 @@ func NewRouterWithOptions(h *Handler, log *slog.Logger, opts RouterSecurityOptio
 
 	// Dedicated Isolated Standalone Module Pages
 	serveModuleView := serveVersionedHTML("static/module-view.html")
-	mux.HandleFunc("GET /tbsgagtech/v1/modules/devices/", serveModuleView)
-	mux.HandleFunc("GET /tbsgagtech/v1/modules/forecast/", serveModuleView)
+	trackAndServeModuleView := func(w http.ResponseWriter, r *http.Request) {
+		if h != nil && h.access != nil {
+			gen := 1
+			if h.tokens != nil {
+				gen = h.tokens.GetPolicy().Generation
+			}
+			resName := resolveModulePageResourceName(h, r.URL.Path)
+			h.access.RecordAccess(r.Context(), r, "API_PAGE", r.URL.Path, resName, gen, http.StatusOK)
+		}
+		serveModuleView(w, r)
+	}
+	mux.HandleFunc("GET /tbsgagtech/v1/modules/devices/", trackAndServeModuleView)
+	mux.HandleFunc("GET /tbsgagtech/v1/modules/forecast/", trackAndServeModuleView)
 
 	// Deep-link ISO SPA routes
 	serveIndexView := serveVersionedHTML("static/index.html")

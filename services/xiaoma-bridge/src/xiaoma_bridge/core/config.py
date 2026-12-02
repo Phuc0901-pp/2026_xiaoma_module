@@ -121,7 +121,7 @@ class BridgeSettings(BaseSettings):
         if pg_host and pg_pass:
             pg_port = os.getenv("POSTGRES_PORT", "5432").strip() or "5432"
             pg_user = os.getenv("POSTGRES_USER", "agtech_admin").strip() or "agtech_admin"
-            pg_db = os.getenv("POSTGRES_DB", "TbsgAgtech_db").strip() or "TbsgAgtech_db"
+            pg_db = os.getenv("POSTGRES_DB", "XiaomaAgtech_db").strip() or "XiaomaAgtech_db"
             return (
                 f"postgresql://{quote_plus(pg_user)}:{quote_plus(pg_pass)}"
                 f"@{pg_host}:{pg_port}/{quote_plus(pg_db)}"

@@ -1,8 +1,8 @@
 # ISO/IEC/IEEE 29119 Traceability Matrix — Xiaoma IoT ERP Platform
 
-Total Automated Unit Tests: **123** (**68 Python Bridge UTs** + **55 Go ERP UTs**).
+Total Automated Unit Tests: **141** (**69 Python Bridge UTs** + **72 Go ERP UTs**).
 
-## Part A: Python Xiaoma Bridge Unit Tests (`XM-UT-001` – `XM-UT-068`)
+## Part A: Python Xiaoma Bridge Unit Tests (`XM-UT-001` – `XM-UT-069`)
 
 | UT ID | Test Function & Suite | Requirement / Standard |
 |---|---|---|
@@ -74,8 +74,9 @@ Total Automated Unit Tests: **123** (**68 Python Bridge UTs** + **55 Go ERP UTs*
 | `XM-UT-066` | `test_xm_ut_066_performance_15000_xiaoma_readings_within_sla` (`test_p8_iso_compliance.py`) | Performance: 15,000 interval readings mapped `< 3.0s` |
 | `XM-UT-067` | `test_xm_ut_067_openapi_31_schema_snapshot_valid` (`test_p8_iso_compliance.py`) | API Governance: OpenAPI 3.x contract snapshot verified |
 | `XM-UT-068` | `test_xm_ut_068_iso29119_traceability_matrix_completeness` (`test_p8_iso_compliance.py`) | ISO 29119: Automated matrix ID completeness check |
+| `XM-UT-069` | `test_xm_ut_069_phase2_migration_contract` (`test_postgres_store.py`) | DB Phase 2: `006_phase2_token_access_and_reports.sql` 5 tables, 4 indexes, grants & zero-plaintext |
 
-## Part B: Golang ISO ERP Unit Tests (`XM-G-UT-001` – `XM-G-UT-055`)
+## Part B: Golang ISO ERP Unit Tests (`XM-G-UT-001` – `XM-G-UT-059` + Phase 2 Suites = 72 Tests)
 
 | UT ID | Test Function & Package | Requirement / Standard |
 |---|---|---|
@@ -134,3 +135,20 @@ Total Automated Unit Tests: **123** (**68 Python Bridge UTs** + **55 Go ERP UTs*
 | `XM-G-UT-053` | `TestXMGUT053_VersionEndpointAndHTMLCacheBustingMetaTag` (`internal/api`) | Cache Busting: `app-build-version` meta + `?v=<hash>` & Module Xiaoma |
 | `XM-G-UT-054` | `TestXMGUT054_EmbeddedStaticContainsZeroInitJSOrAxisTechDomain` (`internal/api`) | ISO 27001: Embedded static excludes `init.js` & AxisTech domains |
 | `XM-G-UT-055` | `TestXMGUT055_PanicRecoveryReturnsProblemJSON500` (`internal/api`) | ISO 25010: Panic recovery emits RFC 9457 Problem JSON 500 |
+| `XM-G-UT-056` | `TestXMGUT056_InteractiveChartZoomRangeMinMaxAvg` (`internal/api/charts_interactive_test.go`) | Interactive Charts: Zoom/Pan/Wheel/Scrubber/`1H..Tất cả`/Min-Avg-Max dashed Avg line & `?hours=` sync |
+| `XM-G-UT-057` | `TestXMGUT057_LucianModules098_070_008StrictCSPAndMIT` (`internal/api/lucian_modules_test.go`) | Lucian `#098`/`#070`/`#008`: MIT headers, Dark/Light `--ux-*` tokens, strict `script-src 'self'` CSP |
+| `XM-G-UT-058` | `TestXMGUT058_StaticAssetCacheBustingAndBackwardsCompat` (`internal/api/ui_upgrade_regression_test.go`) | Cache Busting: `?v=<sha256>`, `Module Xiaoma`, `PAGE_SIZE=20`, `ACCESS_PAGE_SIZE=10` & zero leaks |
+| `XM-G-UT-059` | `TestXMGUT059_Phase2UIControlsAccessPaginationAndSandboxIframe` (`internal/api/ui_upgrade_regression_test.go`) | Phase 2 UI: Token/Access 10-per-page/Daily Report controls, `<iframe sandbox="">` & `escapeHtml()` |
+| `XM-G-P2-01` | `TestPhase2_ConfigSMTPDefaultsValidationAndMasking` (`internal/config/config_test.go`) | Phase 2 Config: SMTP `587`, recipient, `07:00 VN`, TTL `7d`, bounds & `[REDACTED]` masking |
+| `XM-G-P2-02` | `TestPhase2_TokenRotationLifecycleAndRejection` (`internal/security/token_rotation_test.go`) | Phase 2 Security: Generation-salted manual/AUTO_TTL rotation & old-token revocation |
+| `XM-G-P2-03` | `TestPhase2_AccessTrackerHybridMACFingerprintAndARP` (`internal/service/phase2_governance_test.go`) | Phase 2 Tracking: Hybrid `X-Device-MAC` -> `/proc/net/arp` -> `FP-<12HEX>` fingerprint |
+| `XM-G-P2-04` | `TestPhase2_DailyReportDryRunAndVietnameseHTML` (`internal/service/phase2_governance_test.go`) | Phase 2 Report: `DRY_RUN_PREVIEW` vs `SMTP_ACTIVE` STARTTLS & escaped Module Xiaoma HTML |
+| `XM-G-P2-05` | `TestPhase2_AccessPaginationDefaultsAndMultiPageBoundaries` (`internal/service/phase2_governance_test.go`) | Phase 2 Access Pagination: 10/page defaults, >60 logs & partial last page |
+| `XM-G-P2-06` | `TestPhase2_AccessPaginationEmptyAndNilTracker` (`internal/service/phase2_governance_test.go`) | Phase 2 Access Pagination: Safe handling of empty tracker & nil receiver |
+| `XM-G-P2-07` | `TestPhase2_AccessPaginationIndependencePartitionOrderAndKPIInvariance` (`internal/service/phase2_governance_test.go`) | Phase 2 Access Pagination: Independent `devices`/`logs` cursors & KPI invariance |
+| `XM-G-P2-08` | `TestPhase2_AccessPaginationNormalizationClampingAndLiveRecordAccess` (`internal/service/phase2_governance_test.go`) | Phase 2 Access Pagination: Page clamping (`[1..total_pages]`, `[1..100]`) & live counters |
+| `XM-G-P2-09` | `TestPhase2_PaginateBoundsMaxIntOverflowGuard` (`internal/service/phase2_governance_test.go`) | Phase 2 Access Pagination: Integer overflow guard for `(page-1)*pageSize` (`math.MaxInt`) |
+| `XM-G-P2-10` | `TestPhase2_AccessLog500CapEnforced` (`internal/service/phase2_governance_test.go`) | Phase 2 Memory Bound: Bounded 500-entry recent access log ring buffer |
+| `XM-G-P2-11` | `TestDeviceModuleHoursQueryForwardingAndClamp` (`internal/api/handlers_test.go`) | Module Chart API: `?hours=1..720` forwarding (`default 24`, clamped) |
+| `XM-G-P2-12` | `TestPhase2_TokenGovernanceAccessSummaryDailyReportAndSessionBypass` (`internal/api/phase2_handlers_test.go`) | Phase 2 API: Token policy/rotate, Access summary, Daily report & `xiaoma_session` POST bypass |
+| `XM-G-P2-13` | `TestPhase2_AccessPaginationEndpointsHTTP` (`internal/api/phase2_handlers_test.go`) | Phase 2 API Pagination: `/access/summary`, `/access/devices`, `/access/logs` HTTP `10/page` |

@@ -2,6 +2,13 @@
 (() => {
   const PAGE_SIZE = 10;
   const AUTO_POLL_MS = 15000;
+  const RANGE_HOURS = {
+    "1h": 24,
+    "6h": 24,
+    "24h": 24,
+    "7d": 168,
+    "all": 720,
+  };
 
   const FORECAST_METRICS = [
     { key: "temperature", title: "Nhiệt độ không khí", tooltip: "Nhiệt độ môi trường không khí", unit: "°C", color: "#38bdf8", chartType: "line" },
@@ -17,18 +24,57 @@
 
   const METRIC_COLORS = {
     temperature: "#38bdf8",
+    air_temperature: "#38bdf8",
     humidity: "#22c55e",
+    air_humidity: "#22c55e",
     moisture: "#14b8a6",
     atmos_pressure: "#60a5fa",
     msl_pressure: "#818cf8",
+    air_pressure: "#60a5fa",
     delta_t: "#fb7185",
     dew_point: "#a78bfa",
     wind_speed: "#f59e0b",
+    wind_velocity: "#f59e0b",
+    wind_level: "#fb923c",
     wind_gust: "#fb7185",
+    rain_fall: "#38bdf8",
+    illumination: "#facc15",
     solar_radiation: "#facc15",
+    sun_radiation: "#facc15",
     uv_index: "#fb923c",
     battery_pct: "#22c55e",
+    battery_voltage: "#22c55e",
+    solar_voltage: "#facc15",
+    solar_panel_voltage: "#facc15",
     signal_strength_dbm: "#14b8a6",
+    signal_dbm: "#38bdf8",
+    csq: "#a78bfa",
+    soil_temperature: "#fb923c",
+    soil_humidity: "#14b8a6",
+    soil_ec: "#a78bfa",
+    soil_ph: "#22c55e",
+    soil_salinity: "#38bdf8",
+    soil_nitrogen: "#22c55e",
+    soil_phosphorus: "#38bdf8",
+    soil_potassium: "#f59e0b",
+    ec: "#a78bfa",
+    ph: "#22c55e",
+    salinity: "#38bdf8",
+    nitrogen: "#22c55e",
+    phosphorus: "#38bdf8",
+    potassium: "#f59e0b",
+    vic: "#14b8a6",
+    water_volume: "#38bdf8",
+    cumulative_water: "#14b8a6",
+    water_level: "#38bdf8",
+    flow: "#38bdf8",
+    co2: "#94a3b8",
+    nh3: "#fb923c",
+    h2s: "#fb7185",
+    kill_bugs: "#ef4444",
+    lamp_status: "#facc15",
+    pulse_current: "#a78bfa",
+    pulse_total: "#c084fc",
   };
 
   const state = {
@@ -36,13 +82,96 @@
     token: "",
     metric: "",
     page: 1,
+    hours: 24,
     theme: localStorage.getItem("axs_theme") || "dark",
     mapInitializedFor: "",
     data: null,
   };
+  let latestFetchSeq = 0;
 
   document.documentElement.dataset.theme = state.theme;
   const $ = (id) => document.getElementById(id);
+
+  function escapeHtml(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function notifyToast(kind, message, detail, opts) {
+    const apiToasts = window.ERPToasts;
+    if (apiToasts && typeof apiToasts[kind] === "function") {
+      return apiToasts[kind](message, detail, opts);
+    }
+    if (apiToasts && typeof apiToasts.show === "function") {
+      return apiToasts.show(Object.assign({ type: kind, message, detail }, opts || {}));
+    }
+    return null;
+  }
+
+  function formatStatNum(val, decimals = 2) {
+    if (val == null || !isFinite(Number(val))) return "-";
+    return Number(val).toFixed(decimals);
+  }
+
+  function updateStandaloneStats(winStats, primaryLabel, primaryVal, unitLabel, decimals = 2) {
+    const el = $("standaloneMetricStats");
+    if (!el) return;
+    const minStr = formatStatNum(winStats?.min, decimals);
+    const avgStr = formatStatNum(winStats?.avg, decimals);
+    const maxStr = formatStatNum(winStats?.max, decimals);
+    const countVal = winStats && winStats.count != null ? winStats.count : 0;
+    const totalVal = winStats && winStats.total != null ? winStats.total : countVal;
+    const ptsLabel = totalVal ? `${countVal}/${totalVal} pts` : `${countVal} pts`;
+    el.innerHTML =
+      `<span class="stat-pill">${escapeHtml(primaryLabel)} <strong>${escapeHtml(primaryVal)} ${escapeHtml(unitLabel || "")}</strong></span>` +
+      `<span class="stat-pill">Min <strong>${escapeHtml(minStr)}</strong></span>` +
+      `<span class="stat-pill">Avg <strong>${escapeHtml(avgStr)}</strong></span>` +
+      `<span class="stat-pill">Max <strong>${escapeHtml(maxStr)}</strong></span>` +
+      `<span class="stat-pill">${escapeHtml(ptsLabel)}</span>`;
+  }
+
+  function ensureHeaderCopyButton() {
+    const actions = document.querySelector(".standalone-header .header-actions");
+    const themeBtn = $("standaloneThemeBtn");
+    if (!actions || $("standaloneCopySummaryBtn")) return;
+    const btn = document.createElement("button");
+    btn.id = "standaloneCopySummaryBtn";
+    btn.type = "button";
+    btn.className = "ux u008-btn u008-btn--sm";
+    btn.setAttribute("aria-label", "Sao chép thông tin module");
+    btn.setAttribute("title", "Sao chép liên kết & tóm tắt chỉ số");
+    btn.setAttribute("data-copied-label", "Đã sao chép");
+    if (themeBtn && themeBtn.parentNode === actions) {
+      actions.insertBefore(btn, themeBtn);
+    } else {
+      actions.appendChild(btn);
+    }
+    if (window.ERPCopyButton && typeof window.ERPCopyButton.bind === "function") {
+      window.ERPCopyButton.bind(btn, {
+        getText: () => {
+          const title = $("standaloneTitle")?.textContent?.trim() || "Module Xiaoma";
+          const metric = $("standaloneChartHeader")?.textContent?.trim() || "";
+          const badge = $("standaloneChartBadge")?.textContent?.trim() || "";
+          return `${title}${metric ? " · " + metric : ""}${badge ? ": " + badge : ""}\n${window.location.href}`;
+        },
+        onCopy: () => {
+          notifyToast("success", "Đã sao chép thông tin module", $("standaloneTitle")?.textContent?.trim() || window.location.pathname);
+        },
+      });
+    } else {
+      btn.addEventListener("click", () => {
+        const text = `${$("standaloneTitle")?.textContent?.trim() || "Module Xiaoma"}\n${window.location.href}`;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).catch(() => {});
+        }
+        notifyToast("success", "Đã sao chép thông tin module", window.location.pathname);
+      });
+    }
+  }
 
   function parseRouteToken() {
     const path = window.location.pathname || "";
@@ -113,7 +242,7 @@
       <span class="power-pill ${isOn ? "on" : "off"}">
         <span class="power-dot"></span>
         ${window.ERPIcons.iconHtml(isOn ? "power" : "power-off", 12)}
-        <span>${pw.status} · ${pw.reason}</span>
+        <span>${escapeHtml(pw.status)} · ${escapeHtml(pw.reason)}</span>
       </span>
     `;
     const gps = d.geolocation?.coordinates;
@@ -130,7 +259,7 @@
     }
     $("standaloneMetricPills").innerHTML = metrics.map((m) => {
       const mm = window.ERPIcons.getMetricMeta(m);
-      return `<button type="button" class="metric-pill ${state.metric === m ? "active" : ""}" data-metric="${m}" title="${mm.tooltip}">${mm.label}</button>`;
+      return `<button type="button" class="metric-pill ${state.metric === m ? "active" : ""}" data-metric="${escapeHtml(m)}" title="${escapeHtml(mm.tooltip)}">${escapeHtml(mm.label)}</button>`;
     }).join("") || '<span class="kpi-sub">Chưa có thông số đo hoạt động</span>';
     $("standaloneMetricPills").querySelectorAll("[data-metric]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -162,21 +291,23 @@
     const metricUnit = chart.unit || "";
     const pts = (chart.points || []).map((p) => ({
       t: window.ERPTime.formatShortDateTime(p.t, String(p.t || "")),
+      ts: p.t,
       v: Number(p.v),
     }));
     const vals = pts.map((p) => p.v).filter((n) => isFinite(n));
-    const minV = vals.length ? Math.min(...vals).toFixed(2) : "-";
-    const maxV = vals.length ? Math.max(...vals).toFixed(2) : "-";
-    const avgV = vals.length ? (vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(2) : "-";
+    const minV = vals.length ? Math.min(...vals) : null;
+    const maxV = vals.length ? Math.max(...vals) : null;
+    const avgV = vals.length ? (vals.reduce((a, b) => a + b, 0) / vals.length) : null;
     const latestV = vals.length ? vals[vals.length - 1].toFixed(2) : "-";
 
-    $("standaloneMetricTitle").innerHTML = `${window.ERPIcons.iconHtml("table", 16)}<span title="${metricMeta.tooltip}">1 Bảng dữ liệu + 1 Đồ thị — ${metricMeta.label}</span>`;
-    $("standaloneMetricStats").innerHTML = `
-      <span class="stat-pill">Mới nhất <strong>${latestV} ${metricUnit}</strong></span>
-      <span class="stat-pill">Min <strong>${minV}</strong></span>
-      <span class="stat-pill">TB <strong>${avgV}</strong></span>
-      <span class="stat-pill">Max <strong>${maxV}</strong></span>
-    `;
+    $("standaloneMetricTitle").innerHTML = `${window.ERPIcons.iconHtml("table", 16)}<span title="${escapeHtml(metricMeta.tooltip)}">1 Bảng dữ liệu + 1 Đồ thị — ${escapeHtml(metricMeta.label)}</span>`;
+    updateStandaloneStats(
+      { min: minV, avg: avgV, max: maxV, count: pts.length, total: pts.length },
+      "Mới nhất",
+      latestV,
+      metricUnit,
+      2
+    );
     $("standaloneChartHeader").textContent = `${metricMeta.label}${metricUnit ? ` (${metricUnit})` : ""}`;
     $("standaloneChartHeader").title = metricMeta.tooltip;
     $("standaloneChartBadge").textContent = `${latestV} ${metricUnit}`.trim();
@@ -188,20 +319,37 @@
       const rm = window.ERPIcons.getMetricMeta(r.metric, r.depth_level);
       return `
       <tr>
-        <td data-label="Thời gian (UTC+7)">${window.ERPTime.formatDateTime(r.timestamp_utc, "-")}</td>
-        <td data-label="Thông số" title="${rm.tooltip}">${rm.label}</td>
-        <td data-label="Độ sâu">${r.depth_level ? `${r.depth_level * 10} cm` : "-"}</td>
-        <td data-label="Giá trị"><strong>${r.value != null ? Number(r.value).toFixed(2) : "-"}</strong></td>
-        <td data-label="Đơn vị">${r.unit || "-"}</td>
-        <td data-label="Nguồn"><span class="power-pill ${isOn ? "on" : "off"}"><span class="power-dot"></span>${pw.status}</span></td>
+        <td data-label="Thời gian (UTC+7)">${escapeHtml(window.ERPTime.formatDateTime(r.timestamp_utc, "-"))}</td>
+        <td data-label="Thông số" title="${escapeHtml(rm.tooltip)}">${escapeHtml(rm.label)}</td>
+        <td data-label="Độ sâu">${r.depth_level ? `${escapeHtml(Number(r.depth_level) * 10)} cm` : "-"}</td>
+        <td data-label="Giá trị"><strong>${r.value != null ? escapeHtml(Number(r.value).toFixed(2)) : "-"}</strong></td>
+        <td data-label="Đơn vị">${escapeHtml(r.unit || "-")}</td>
+        <td data-label="Nguồn"><span class="power-pill ${isOn ? "on" : "off"}"><span class="power-dot"></span>${escapeHtml(pw.status)}</span></td>
       </tr>
     `;
     }).join("") || '<tr><td colspan="6">Không có bản ghi cho thông số này</td></tr>';
 
+    const defaultRangeKey = state.hours >= 720 ? "all" : (state.hours >= 168 ? "7d" : "24h");
+    const metricColor = METRIC_COLORS[metricMeta.key || metricName] || METRIC_COLORS[metricName] || "#38bdf8";
+
     window.ERPCharts.renderRealtimeSeries($("standaloneChartCanvas"), $("standaloneChartTooltip"), {
       height: 290,
-      series: pts.length ? [{ label: metricMeta.label, unit: metricUnit, color: METRIC_COLORS[metricName] || "#38bdf8", points: pts }] : [],
+      unit: metricUnit,
+      defaultRangeKey,
+      stateKey: `standalone:dev:${state.token}:${metricName}`,
+      series: pts.length ? [{ label: metricMeta.label, unit: metricUnit, color: metricColor, points: pts }] : [],
       emptyText: "Đang chờ dữ liệu cảm biến...",
+      onWindowStats: (winStats) => {
+        updateStandaloneStats(winStats, "Mới nhất", latestV, metricUnit, 2);
+      },
+      onRangeChange: (rangeKey) => {
+        const nextHours = RANGE_HOURS[rangeKey] ?? 24;
+        if (nextHours !== state.hours) {
+          state.hours = nextHours;
+          state.page = 1;
+          refreshModule();
+        }
+      },
     });
   }
 
@@ -222,7 +370,7 @@
 
     if (!state.metric) state.metric = "temperature";
     $("standaloneMetricPills").innerHTML = FORECAST_METRICS.map((fm) => `
-      <button type="button" class="metric-pill ${state.metric === fm.key ? "active" : ""}" data-fc-metric="${fm.key}" title="${fm.tooltip}">${fm.title}</button>
+      <button type="button" class="metric-pill ${state.metric === fm.key ? "active" : ""}" data-fc-metric="${escapeHtml(fm.key)}" title="${escapeHtml(fm.tooltip)}">${escapeHtml(fm.title)}</button>
     `).join("");
     $("standaloneMetricPills").querySelectorAll("[data-fc-metric]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -242,51 +390,60 @@
 
     const fm = FORECAST_METRICS.find((x) => x.key === state.metric) || FORECAST_METRICS[0];
     const chart = d.chart || {};
+    const fcUnit = chart.unit || fm.unit;
     const pts = (chart.points || []).slice(0, 36).map((p) => ({
       t: window.ERPTime.formatHHMM(p.t, ""),
+      ts: p.t,
       v: Number(p.v),
     }));
-    const vals = (chart.points || []).map((p) => Number(p.v)).filter((n) => isFinite(n));
-    const minV = vals.length ? Math.min(...vals).toFixed(1) : "-";
-    const maxV = vals.length ? Math.max(...vals).toFixed(1) : "-";
-    const avgV = vals.length ? (vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1) : "-";
+    const vals = pts.map((p) => p.v).filter((n) => isFinite(n));
+    const minV = vals.length ? Math.min(...vals) : null;
+    const maxV = vals.length ? Math.max(...vals) : null;
+    const avgV = vals.length ? (vals.reduce((a, b) => a + b, 0) / vals.length) : null;
     const nowV = vals.length ? vals[0].toFixed(1) : "-";
 
-    $("standaloneMetricTitle").innerHTML = `${window.ERPIcons.iconHtml("cloud-sun-rain", 16)}<span title="${fm.tooltip}">1 Bảng dữ liệu + 1 Đồ thị — ${fm.title}</span>`;
-    $("standaloneMetricStats").innerHTML = `
-      <span class="stat-pill">Hiện tại <strong>${nowV} ${chart.unit || fm.unit}</strong></span>
-      <span class="stat-pill">Min <strong>${minV}</strong></span>
-      <span class="stat-pill">TB <strong>${avgV}</strong></span>
-      <span class="stat-pill">Max <strong>${maxV}</strong></span>
-    `;
-    $("standaloneChartHeader").textContent = `${fm.title} (${chart.unit || fm.unit})`;
+    $("standaloneMetricTitle").innerHTML = `${window.ERPIcons.iconHtml("cloud-sun-rain", 16)}<span title="${escapeHtml(fm.tooltip)}">1 Bảng dữ liệu + 1 Đồ thị — ${escapeHtml(fm.title)}</span>`;
+    updateStandaloneStats(
+      { min: minV, avg: avgV, max: maxV, count: pts.length, total: pts.length },
+      "Hiện tại",
+      nowV,
+      fcUnit,
+      1
+    );
+    $("standaloneChartHeader").textContent = `${fm.title} (${fcUnit})`;
     $("standaloneChartHeader").title = fm.tooltip;
-    $("standaloneChartBadge").textContent = `${nowV} ${chart.unit || fm.unit}`;
+    $("standaloneChartBadge").textContent = `${nowV} ${fcUnit}`;
 
     const tbl = d.table || { total: 0, page: 1, rows: [] };
     renderPagination(tbl.total || 0, tbl.page || state.page);
-    $("standaloneTableHead").innerHTML = `<tr><th>Thời gian (UTC+7)</th><th title="Trạng thái thời tiết tổng hợp">Thời tiết</th><th title="${fm.tooltip}">${fm.title}</th><th>Đơn vị</th><th title="Lượng mưa trong 1 giờ">Lượng mưa (1 giờ)</th><th title="Tốc độ gió trung bình">Tốc độ gió TB</th></tr>`;
+    $("standaloneTableHead").innerHTML = `<tr><th>Thời gian (UTC+7)</th><th title="Trạng thái thời tiết tổng hợp">Thời tiết</th><th title="${escapeHtml(fm.tooltip)}">${escapeHtml(fm.title)}</th><th>Đơn vị</th><th title="Lượng mưa trong 1 giờ">Lượng mưa (1 giờ)</th><th title="Tốc độ gió trung bình">Tốc độ gió TB</th></tr>`;
     $("standaloneTableBody").innerHTML = (tbl.rows || []).map((r) => `
       <tr>
-        <td data-label="Thời gian (UTC+7)">${window.ERPTime.formatShortDateTime(r.time_utc || r.time_local, "-")}</td>
+        <td data-label="Thời gian (UTC+7)">${escapeHtml(window.ERPTime.formatShortDateTime(r.time_utc || r.time_local, "-"))}</td>
         <td data-label="Thời tiết">${window.ERPIcons.weatherSymbolBadgeHtml(r.symbol)}</td>
-        <td data-label="${fm.title}"><strong>${r.value != null ? Number(r.value).toFixed(1) : "-"}</strong></td>
-        <td data-label="Đơn vị">${r.unit || fm.unit}</td>
-        <td data-label="Lượng mưa (1 giờ)">${r.precipitation_1h != null ? `${Number(r.precipitation_1h).toFixed(1)} mm` : "-"}</td>
-        <td data-label="Tốc độ gió TB">${r.wind_speed != null ? `${Number(r.wind_speed).toFixed(1)} km/h` : "-"}</td>
+        <td data-label="${escapeHtml(fm.title)}"><strong>${r.value != null ? escapeHtml(Number(r.value).toFixed(1)) : "-"}</strong></td>
+        <td data-label="Đơn vị">${escapeHtml(r.unit || fm.unit)}</td>
+        <td data-label="Lượng mưa (1 giờ)">${r.precipitation_1h != null ? `${escapeHtml(Number(r.precipitation_1h).toFixed(1))} mm` : "-"}</td>
+        <td data-label="Tốc độ gió TB">${r.wind_speed != null ? `${escapeHtml(Number(r.wind_speed).toFixed(1))} km/h` : "-"}</td>
       </tr>
     `).join("") || '<tr><td colspan="6">Không có dữ liệu dự báo</td></tr>';
 
     window.ERPCharts.renderRealtimeSeries($("standaloneChartCanvas"), $("standaloneChartTooltip"), {
       height: 290,
       chartType: chart.chart_type || fm.chartType,
-      series: pts.length ? [{ label: fm.title, unit: chart.unit || fm.unit, color: fm.color, points: pts }] : [],
+      unit: fcUnit,
+      stateKey: `standalone:fc:${state.token}:${state.metric}`,
+      series: pts.length ? [{ label: fm.title, unit: fcUnit, color: fm.color, points: pts }] : [],
       emptyText: "Chưa có dữ liệu chuỗi dự báo...",
+      onWindowStats: (winStats) => {
+        updateStandaloneStats(winStats, "Hiện tại", nowV, fcUnit, 1);
+      },
     });
   }
 
   async function refreshModule() {
     if (!state.token || !state.mode) return;
+    const reqId = ++latestFetchSeq;
     const base = state.mode === "devices"
       ? `/api/tbsgagtech/v1/modules/devices/${encodeURIComponent(state.token)}`
       : `/api/tbsgagtech/v1/modules/forecast/${encodeURIComponent(state.token)}`;
@@ -294,14 +451,19 @@
     if (state.metric) params.set("metric", state.metric);
     params.set("page", String(state.page));
     params.set("page_size", String(PAGE_SIZE));
+    if (state.mode === "devices") {
+      params.set("hours", String(state.hours));
+    }
 
     try {
       const res = await fetch(`${base}?${params.toString()}`);
+      if (reqId !== latestFetchSeq) return;
       if (!res.ok) {
         const prob = await res.json().catch(() => ({}));
         throw new Error(prob.detail || `HTTP ${res.status} (${prob.title || "ACCESS_DENIED"})`);
       }
       const data = await res.json();
+      if (reqId !== latestFetchSeq) return;
       state.data = data;
       $("standaloneError").style.display = "none";
 
@@ -311,8 +473,10 @@
       $("standaloneUpdatedAt").textContent = `${window.ERPTime.nowTime()} UTC+7`;
       window.ERPIcons.refresh();
     } catch (err) {
+      if (reqId !== latestFetchSeq) return;
       $("standaloneError").textContent = `Module Security / Sync Error: ${err.message}`;
       $("standaloneError").style.display = "block";
+      notifyToast("error", "Lỗi đồng bộ module", err.message);
     }
   }
 
@@ -365,6 +529,7 @@
   window.addEventListener("resize", handleResponsiveReflow);
   window.addEventListener("orientationchange", handleResponsiveReflow);
 
+  ensureHeaderCopyButton();
   window.ERPIcons.refresh();
   refreshModule();
 })();

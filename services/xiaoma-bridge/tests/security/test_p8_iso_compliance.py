@@ -161,9 +161,18 @@ def test_xm_ut_068_iso29119_traceability_matrix_completeness() -> None:
     matrix_path = platform_root / "docs" / "traceability_matrix_29119.md"
     assert matrix_path.exists(), "docs/traceability_matrix_29119.md must exist"
     matrix_text = matrix_path.read_text(encoding="utf-8")
-    for idx in range(1, 69):
+    for idx in range(1, 70):
         ut_id = f"XM-UT-{idx:03d}"
         assert ut_id in matrix_text, f"Missing {ut_id} in traceability matrix"
-    for idx in range(1, 56):
+    for idx in range(1, 60):
         gut_id = f"XM-G-UT-{idx:03d}"
         assert gut_id in matrix_text, f"Missing {gut_id} in traceability matrix"
+    for extra in (
+        "TestPhase2_ConfigSMTPDefaultsValidationAndMasking",
+        "TestPhase2_TokenRotationLifecycleAndRejection",
+        "TestPhase2_AccessPaginationDefaultsAndMultiPageBoundaries",
+        "TestPhase2_PaginateBoundsMaxIntOverflowGuard",
+        "TestPhase2_AccessPaginationEndpointsHTTP",
+        "TestDeviceModuleHoursQueryForwardingAndClamp",
+    ):
+        assert extra in matrix_text, f"Missing {extra} in traceability matrix"

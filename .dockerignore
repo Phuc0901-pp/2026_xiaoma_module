@@ -1,0 +1,13 @@
+.git/
+.venv/
+data/
+*.exe
+*.db
+*.sqlite3
+init.js
+.env
+.env.*
+.gocache/
+.gopath/
+.pytest_cache/
+__pycache__/

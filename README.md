@@ -27,6 +27,7 @@ Copy `init.example.js` to `init.js` (gitignored), fill in your Xiaoma `appid` an
 ## Architecture & ISO Standards
 - **Python Bridge (`:8002`)**: FastAPI + Pydantic v2 + HTTPX + AES-256-GCM SQLite outbox + PostgreSQL 16 mirror + Xiaoma MQTT V1.6 CRC-16/MODBUS codec.
 - **Golang ISO ERP (`:8089`)**: Zero-dependency Go stdlib HTTP server (`pgx/v5` optional for Postgres), AES-256-GCM snapshot store, SHA-256 hash-chained audit trail, PBKDF2-SHA256 `xiaoma_session` auth, `tbsgagtech` portable device URLs, embedded ISA-101 dark control-room UI.
-- **Verification**: 123 automated unit tests (`68` Python pytest + `55` Go tests) mapped in [`docs/traceability_matrix_29119.md`](docs/traceability_matrix_29119.md).
+- **Verification**: **141 automated unit tests** (`69` Python pytest + `72` Go tests across 8 packages) mapped in [`docs/traceability_matrix_29119.md`](docs/traceability_matrix_29119.md) and [`docs/unit_tests_detailed_summary.md`](docs/unit_tests_detailed_summary.md).
+- **12-Agent Governance & Hardening**: [`docs/phase2_org_and_charter.md`](docs/phase2_org_and_charter.md), [`docs/enterprise_architecture_raci_and_work_plan.md`](docs/enterprise_architecture_raci_and_work_plan.md), and [`docs/security_assessment_iso_nas_report.md`](docs/security_assessment_iso_nas_report.md).
 
 See [`BRAIN.md`](BRAIN.md) for full architecture and operations documentation.

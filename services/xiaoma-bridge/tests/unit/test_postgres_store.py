@@ -154,3 +154,43 @@ def test_xm_ut_056_postgres_state_store_aead_epoch_guard_and_masked_dsn() -> Non
     )
     assert saved == 1
     assert len(store.query_telemetry_history("p1")) == 1
+
+
+def test_xm_ut_069_phase2_migration_contract() -> None:
+    root = Path(__file__).resolve().parents[4]
+    sql_006 = (root / "db" / "migrations" / "006_phase2_token_access_and_reports.sql").read_text(
+        encoding="utf-8"
+    )
+    for table in (
+        "compliance.token_rotation_policy",
+        "compliance.token_rotation_history",
+        "compliance.api_access_devices",
+        "compliance.api_access_logs",
+        "compliance.email_report_logs",
+    ):
+        assert f"CREATE TABLE IF NOT EXISTS {table}" in sql_006
+    assert "ttl_days" in sql_006
+    assert "DEFAULT 7 CHECK (ttl_days >= 0)" in sql_006
+    assert "ON CONFLICT (id) DO NOTHING" in sql_006
+    for idx_name in (
+        "idx_compliance_rot_hist_ts",
+        "idx_compliance_access_devices_last",
+        "idx_compliance_access_logs_ts",
+        "idx_compliance_email_reports_ts",
+    ):
+        assert f"CREATE INDEX IF NOT EXISTS {idx_name}" in sql_006
+    assert "IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'agtech_erp_app')" in sql_006
+    assert "GRANT SELECT, INSERT, UPDATE ON" in sql_006
+    assert "TO agtech_erp_app" in sql_006
+    assert "timestamptz" in sql_006
+
+    lowered = sql_006.lower()
+    for forbidden in (
+        "password",
+        "smtp_pass",
+        "api_key",
+        "bearer ",
+        "private key",
+        "secret_key",
+    ):
+        assert forbidden not in lowered

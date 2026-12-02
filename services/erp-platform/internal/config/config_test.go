@@ -92,3 +92,61 @@ func TestXMGUT005_InvalidNumericEnvRejected(t *testing.T) {
 		t.Fatal("expected error for out-of-range SYNC_INTERVAL_SEC")
 	}
 }
+
+func TestPhase2_ConfigSMTPDefaultsValidationAndMasking(t *testing.T) {
+	// Verify Phase 2 defaults when env vars are unset
+	for _, k := range []string{
+		"SMTP_HOST", "SMTP_PORT", "SMTP_USERNAME", "SMTP_PASSWORD", "SMTP_FROM",
+		"REPORT_RECIPIENT_EMAIL", "REPORT_HOUR_VN", "TOKEN_DEFAULT_TTL_DAYS",
+	} {
+		t.Setenv(k, "")
+	}
+	defCfg, err := LoadFromEnv()
+	if err != nil {
+		t.Fatalf("unexpected error loading Phase 2 defaults: %v", err)
+	}
+	if defCfg.SMTPPort != 587 || defCfg.ReportRecipientEmail != "phphuc0539@gmail.com" || defCfg.ReportHourVN != 7 || defCfg.TokenDefaultTTLDays != 7 {
+		t.Fatalf("unexpected Phase 2 defaults: %+v", defCfg)
+	}
+
+	t.Setenv("SMTP_HOST", "smtp.gmail.com")
+	t.Setenv("SMTP_PORT", "587")
+	t.Setenv("SMTP_USERNAME", "alerts@tanbaocorp.vn")
+	t.Setenv("SMTP_PASSWORD", "SUPER_SECRET_SMTP_PASS")
+	t.Setenv("SMTP_FROM", "alerts@tanbaocorp.vn")
+	t.Setenv("REPORT_RECIPIENT_EMAIL", "phphuc0539@gmail.com")
+	t.Setenv("REPORT_HOUR_VN", "7")
+	t.Setenv("TOKEN_DEFAULT_TTL_DAYS", "14")
+
+	cfg, err := LoadFromEnv()
+	if err != nil {
+		t.Fatalf("unexpected error loading Phase 2 config: %v", err)
+	}
+	if cfg.SMTPPort != 587 || cfg.ReportHourVN != 7 || cfg.TokenDefaultTTLDays != 14 || cfg.ReportRecipientEmail != "phphuc0539@gmail.com" {
+		t.Fatalf("unexpected Phase 2 config values: %+v", cfg)
+	}
+	cfgStr := cfg.String()
+	if strings.Contains(cfgStr, "SUPER_SECRET_SMTP_PASS") || !strings.Contains(cfgStr, `SMTPPassword:"[REDACTED]"`) {
+		t.Fatalf("Config.String() did not properly redact SMTPPassword: %s", cfgStr)
+	}
+
+	for _, tc := range []struct {
+		key string
+		val string
+	}{
+		{"SMTP_PORT", "-1"},
+		{"SMTP_PORT", "65536"},
+		{"REPORT_HOUR_VN", "-1"},
+		{"REPORT_HOUR_VN", "24"},
+		{"TOKEN_DEFAULT_TTL_DAYS", "-1"},
+		{"TOKEN_DEFAULT_TTL_DAYS", "366"},
+	} {
+		t.Setenv("SMTP_PORT", "587")
+		t.Setenv("REPORT_HOUR_VN", "7")
+		t.Setenv("TOKEN_DEFAULT_TTL_DAYS", "7")
+		t.Setenv(tc.key, tc.val)
+		if _, err := LoadFromEnv(); err == nil {
+			t.Fatalf("expected validation error for %s=%s", tc.key, tc.val)
+		}
+	}
+}

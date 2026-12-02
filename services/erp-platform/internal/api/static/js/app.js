@@ -3,6 +3,7 @@
   const MAX_SERIES_POINTS = 48;
   const PAGE_SIZE = 20;
   const API_MODULE_PAGE_SIZE = 10;
+  const ACCESS_PAGE_SIZE = 10;
   const TAB_ROUTES = {
     overview: "/tbsgagtech/v1/overview",
     telemetry: "/tbsgagtech/v1/telemetry",
@@ -27,6 +28,8 @@
     apiModuleMetric: "",
     apiModuleForecastMetric: "temperature",
     apiModulePage: 1,
+    accessDevicesPage: 1,
+    accessLogsPage: 1,
     moduleCatalog: { devices: [], forecasts: [] },
     theme: localStorage.getItem("axs_theme") || "dark",
     dash: null,
@@ -40,6 +43,11 @@
     exchangeTokens: [],
     forecast: null,
     audit: [],
+    tokenPolicy: null,
+    tokenHistory: [],
+    accessSummary: null,
+    dailyReports: null,
+    selectedReportId: "",
     seriesHistory: {}, // { deviceId: { seriesKey: [{ t, v, label, unit }] } }
   };
 
@@ -48,9 +56,77 @@
 
   const api = async (path, opts) => {
     const res = await fetch(path, opts);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try {
+        const body = await res.json();
+        if (body && (body.detail || body.message || body.error)) {
+          msg = `${msg}: ${body.detail || body.message || body.error}`;
+        }
+      } catch (_) {}
+      throw new Error(msg);
+    }
     return res.json();
   };
+
+  function escapeHtml(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function notifyToast(kind, message, detail, opts) {
+    const apiToasts = window.ERPToasts;
+    if (apiToasts && typeof apiToasts[kind] === "function") {
+      return apiToasts[kind](message, detail, opts);
+    }
+    if (apiToasts && typeof apiToasts.show === "function") {
+      return apiToasts.show(Object.assign({ type: kind, message, detail }, opts || {}));
+    }
+    return null;
+  }
+
+  function updateToast(id, opts) {
+    if (id != null && window.ERPToasts && typeof window.ERPToasts.update === "function") {
+      return window.ERPToasts.update(id, opts);
+    }
+    if (opts && opts.type) {
+      return notifyToast(opts.type, opts.message || "", opts.detail || "", opts);
+    }
+    return false;
+  }
+
+  function setRollingKpiValue(el, numVal, label) {
+    if (!el) return;
+    const n = Number(numVal);
+    if (!isFinite(n)) {
+      el.textContent = String(numVal ?? "-");
+      return;
+    }
+    if (window.ERPKpiRolling && typeof window.ERPKpiRolling.update === "function") {
+      window.ERPKpiRolling.update(el, n, { decimals: 0, label: label || "" });
+    } else {
+      el.textContent = String(n);
+    }
+  }
+
+  function formatRelativeAge(utcStr) {
+    if (!utcStr) return "";
+    let s = String(utcStr).trim();
+    if (!s || s === "-" || s === "NO_DATA") return "";
+    if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(s)) s = s.replace(" ", "T");
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(s) && !/(Z|[+-]\d{2}:?\d{2})$/i.test(s)) s += "Z";
+    const ms = Date.parse(s);
+    if (!isFinite(ms)) return "";
+    const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+    if (diffSec < 60) return "vừa xong";
+    if (diffSec < 3600) return `${Math.floor(diffSec / 60)} phút trước`;
+    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} giờ trước`;
+    return `${Math.floor(diffSec / 86400)} ngày trước`;
+  }
 
   function badge(status) {
     const s = String(status || "").toUpperCase();
@@ -97,7 +173,7 @@
     const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
     const safePage = Math.min(Math.max(1, currentPage), totalPages);
     if (!totalItems) {
-      pagerEl.innerHTML = `<span class="kpi-sub">0 records (20 records/page)</span>`;
+      pagerEl.innerHTML = `<span class="kpi-sub">0 records (${pageSize} records/page)</span>`;
       return 1;
     }
     const startIdx = (safePage - 1) * pageSize + 1;
@@ -145,16 +221,17 @@
     return `${p.name} (${p.organisation?.schema_name || "tbncorp"})`;
   }
 
-  function pushSeriesPoint(deviceId, key, label, unit, timeLabel, value) {
+  function pushSeriesPoint(deviceId, key, label, unit, timeLabel, value, rawTs) {
     const num = Number(value);
     if (!deviceId || !isFinite(num)) return;
     if (!state.seriesHistory[deviceId]) state.seriesHistory[deviceId] = {};
     if (!state.seriesHistory[deviceId][key]) state.seriesHistory[deviceId][key] = [];
     const buf = state.seriesHistory[deviceId][key];
     const tStr = String(timeLabel || window.ERPTime.nowTime());
+    const tsVal = rawTs != null && rawTs !== "" ? rawTs : Date.now();
     const prev = buf[buf.length - 1];
     if (prev && prev.t === tStr && Math.abs(prev.v - num) < 1e-6) return;
-    buf.push({ t: tStr, v: num, label, unit: unit || "" });
+    buf.push({ t: tStr, ts: tsVal, v: num, label, unit: unit || "" });
     if (buf.length > MAX_SERIES_POINTS) buf.shift();
   }
 
@@ -259,17 +336,18 @@
 
     // Record ALL snapshot readings cleanly (Xiaoma weather/soil/water/insect/spore/gateway metrics + power)
     const sampleTime = state.seriesHistory[snap.device_id] ? nowTag : baseTime;
+    const snapTs = snap.latest_timestamp_utc || Date.now();
     (snap.readings || []).forEach((r) => {
       if (r.value == null) return;
       const key = r.depth_level ? `${r.metric}_d${r.depth_level}` : r.metric;
       const lbl = window.ERPIcons.getMetricMeta(r.metric, r.depth_level).label;
-      pushSeriesPoint(snap.device_id, key, lbl, r.unit || "", sampleTime, r.value);
+      pushSeriesPoint(snap.device_id, key, lbl, r.unit || "", sampleTime, r.value, r.timestamp_utc || snapTs);
     });
     if (snap.metadata?.battery_level != null) {
-      pushSeriesPoint(snap.device_id, "battery_pct", "Battery Charge", "%", sampleTime, snap.metadata.battery_level);
+      pushSeriesPoint(snap.device_id, "battery_pct", "Battery Charge", "%", sampleTime, snap.metadata.battery_level, snapTs);
     }
     if (snap.metadata?.signal_strength_dbm != null) {
-      pushSeriesPoint(snap.device_id, "signal_dbm", "Signal Strength RSSI", "dBm", sampleTime, snap.metadata.signal_strength_dbm);
+      pushSeriesPoint(snap.device_id, "signal_dbm", "Signal Strength RSSI", "dBm", sampleTime, snap.metadata.signal_strength_dbm, snapTs);
     }
   }
 
@@ -280,9 +358,9 @@
       const lbl = r.depth_level
         ? `${r.metric} ${r.depth_level * 10}cm`
         : (SINGLE_METRIC_META[r.metric]?.title || r.metric);
-      const rawTs = String(r.timestamp_utc || "");
-      const timeLabel = window.ERPTime.formatShortDateTime(r.timestamp_utc, rawTs);
-      pushSeriesPoint(r.device_id, key, lbl, r.unit || "", timeLabel, r.value);
+      const rawTs = String(r.timestamp_utc || r.recorded_at || "");
+      const timeLabel = window.ERPTime.formatShortDateTime(r.timestamp_utc || r.recorded_at, rawTs);
+      pushSeriesPoint(r.device_id, key, lbl, r.unit || "", timeLabel, r.value, rawTs);
     });
   }
 
@@ -401,6 +479,10 @@
     if (tabName === "api-module") {
       apiModuleMap.invalidateSize();
       setTimeout(() => renderApiModuleDevice(), 40);
+      refreshPhase2Governance().catch(() => {});
+    }
+    if (tabName === "audit") {
+      refreshPhase2Governance().catch(() => {});
     }
   }
 
@@ -788,16 +870,41 @@
       ["Khu vực & Thiết bị", d.total_fields, `${d.total_assets} Tài sản · ${d.providers?.length || 0} Nguồn kết nối`, "satellite"],
       ["Bảo mật ISO 27001", sec.audit_chain_verified !== false ? "VERIFIED" : "ALERT", `Mã hóa: ${encLabel}`, "shield-check"],
     ];
-    $("kpiGrid").innerHTML = kpis.map(([lbl, val, sub, icon]) => `
-      <div class="kpi-card">
-        <div>
-          <div class="kpi-label">${lbl}</div>
-          <div class="kpi-value tabular-nums">${val}</div>
-          <div class="kpi-sub">${sub}</div>
-        </div>
-        <div class="kpi-icon"><i data-lucide="${icon}"></i></div>
-      </div>
-    `).join("");
+    const kpiGridEl = $("kpiGrid");
+    if (kpiGridEl) {
+      if (kpiGridEl.dataset.u098Mounted !== "1" || kpiGridEl.querySelectorAll(".kpi-card").length !== kpis.length) {
+        kpiGridEl.innerHTML = kpis.map(([lbl, val, sub, icon], idx) => `
+          <div class="kpi-card" data-kpi-idx="${idx}">
+            <div>
+              <div class="kpi-label">${escapeHtml(lbl)}</div>
+              <div class="kpi-value tabular-nums" data-kpi-val="${idx}">${escapeHtml(val)}</div>
+              <div class="kpi-sub" data-kpi-sub="${idx}">${escapeHtml(sub)}</div>
+            </div>
+            <div class="kpi-icon"><i data-lucide="${escapeHtml(icon)}"></i></div>
+          </div>
+        `).join("");
+        kpiGridEl.dataset.u098Mounted = "1";
+        kpis.forEach(([lbl, val], idx) => {
+          const valEl = kpiGridEl.querySelector(`[data-kpi-val="${idx}"]`);
+          if (valEl && typeof val === "number" && isFinite(val) && window.ERPKpiRolling) {
+            window.ERPKpiRolling.attach(valEl, val, { decimals: 0, label: lbl });
+          }
+        });
+      } else {
+        kpis.forEach(([lbl, val, sub], idx) => {
+          const valEl = kpiGridEl.querySelector(`[data-kpi-val="${idx}"]`);
+          const subEl = kpiGridEl.querySelector(`[data-kpi-sub="${idx}"]`);
+          if (valEl) {
+            if (typeof val === "number" && isFinite(val)) {
+              setRollingKpiValue(valEl, val, lbl);
+            } else {
+              valEl.textContent = String(val ?? "-");
+            }
+          }
+          if (subEl) subEl.textContent = String(sub ?? "");
+        });
+      }
+    }
 
     renderCascadingWorkflow(d);
 
@@ -969,7 +1076,11 @@
         ? `<span class="badge badge-warn">High UV</span>`
         : `<span class="badge badge-ok">Low / Moderate UV</span>`;
 
-    const fcPts = (fn) => fcSteps.filter((s) => fn(s) != null).map((s) => ({ t: window.ERPTime.formatHHMM(s.time_utc || s.time_local, ""), v: Number(fn(s)) }));
+    const fcPts = (fn) => fcSteps.filter((s) => fn(s) != null).map((s) => ({
+      t: window.ERPTime.formatHHMM(s.time_utc || s.time_local, ""),
+      ts: s.time_utc || s.time_local || "",
+      v: Number(fn(s)),
+    }));
     const tempSeries = [
       { label: "Nhiệt độ không khí", unit: "°C", color: "#38bdf8", points: fcPts((s) => s.temperature) },
       { label: "Nhiệt độ cảm nhận", unit: "°C", color: "#f59e0b", points: fcPts((s) => s.feels_like) },
@@ -1213,10 +1324,16 @@
       const avgV = vals.length ? (vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(2) : "-";
       const latestV = vals.length ? vals[vals.length - 1].toFixed(2) : "-";
 
-      if ($("apiModuleMetricTitle")) $("apiModuleMetricTitle").innerHTML = `<i data-lucide="table"></i><span title="${curMeta.tooltip}">1 Bảng dữ liệu + 1 Đồ thị — ${dev?.name || "Thiết bị"} · ${metricLabel}</span>`;
-      if ($("apiModuleMetricStats")) {
-        $("apiModuleMetricStats").innerHTML = `<span class="stat-pill">Mới nhất <strong>${latestV} ${metricUnit}</strong></span><span class="stat-pill">Min <strong>${minV}</strong></span><span class="stat-pill">TB <strong>${avgV}</strong></span><span class="stat-pill">Max <strong>${maxV}</strong></span>`;
-      }
+      if ($("apiModuleMetricTitle")) $("apiModuleMetricTitle").innerHTML = `<i data-lucide="table"></i><span title="${escapeHtml(curMeta.tooltip)}">1 Bảng dữ liệu + 1 Đồ thị — ${escapeHtml(dev?.name || "Thiết bị")} · ${escapeHtml(metricLabel)}</span>`;
+      const updateApiDevStats = (ws) => {
+        if (!$("apiModuleMetricStats")) return;
+        const mn = ws && ws.min != null ? Number(ws.min).toFixed(2) : minV;
+        const av = ws && ws.avg != null ? Number(ws.avg).toFixed(2) : avgV;
+        const mx = ws && ws.max != null ? Number(ws.max).toFixed(2) : maxV;
+        const ptsBadge = ws && ws.count != null ? `<span class="stat-pill">${escapeHtml(`${ws.count}${ws.total ? "/" + ws.total : ""} pts`)}</span>` : "";
+        $("apiModuleMetricStats").innerHTML = `<span class="stat-pill">Mới nhất <strong>${escapeHtml(latestV)} ${escapeHtml(metricUnit)}</strong></span><span class="stat-pill">Min <strong>${escapeHtml(mn)}</strong></span><span class="stat-pill">TB <strong>${escapeHtml(av)}</strong></span><span class="stat-pill">Max <strong>${escapeHtml(mx)}</strong></span>${ptsBadge}`;
+      };
+      updateApiDevStats({ min: vals.length ? Math.min(...vals) : null, avg: vals.length ? (vals.reduce((a, b) => a + b, 0) / vals.length) : null, max: vals.length ? Math.max(...vals) : null, count: points.length, total: points.length });
       if ($("apiModuleChartHeader")) {
         $("apiModuleChartHeader").textContent = `${metricLabel}${metricUnit ? ` (${metricUnit})` : ""}`;
         $("apiModuleChartHeader").title = curMeta.tooltip;
@@ -1240,19 +1357,22 @@
       $("apiModuleTableHead").innerHTML = `<tr><th>Thời gian (UTC+7)</th><th>Thiết bị</th><th>Thông số</th><th>Giá trị</th><th>Đơn vị</th><th>Nguồn</th></tr>`;
       $("apiModuleTableBody").innerHTML = pageRows.map((pt) => `
         <tr>
-          <td data-label="Thời gian (UTC+7)">${pt.t}</td>
-          <td data-label="Thiết bị">${dev?.name || "-"}</td>
-          <td data-label="Thông số" title="${curMeta.tooltip}">${metricLabel}</td>
+          <td data-label="Thời gian (UTC+7)">${escapeHtml(pt.t)}</td>
+          <td data-label="Thiết bị">${escapeHtml(dev?.name || "-")}</td>
+          <td data-label="Thông số" title="${escapeHtml(curMeta.tooltip)}">${escapeHtml(metricLabel)}</td>
           <td data-label="Giá trị"><strong>${Number(pt.v).toFixed(2)}</strong></td>
-          <td data-label="Đơn vị">${metricUnit || "-"}</td>
+          <td data-label="Đơn vị">${escapeHtml(metricUnit || "-")}</td>
           <td data-label="Nguồn">${dev ? powerBadge(dev, snap) : "-"}</td>
         </tr>
       `).join("") || `<tr><td colspan="6">Chưa có bản ghi cho thông số thiết bị đã chọn</td></tr>`;
 
       window.ERPCharts.renderRealtimeSeries($("apiModuleChartCanvas"), $("apiModuleChartTooltip"), {
         height: 290,
+        unit: metricUnit,
+        stateKey: `apimod:dev:${dev?.id || ""}:${state.apiModuleMetric}`,
         series: points.length ? [{ label: metricLabel, unit: metricUnit, color: metricColor, points }] : [],
         emptyText: "Đang chờ dữ liệu cảm biến cho thiết bị này...",
+        onWindowStats: updateApiDevStats,
       });
     } else {
       const met = state.forecast?.met_norway || { status: "DISCONNECTED", steps: [] };
@@ -1290,6 +1410,7 @@
         .filter((s) => fm.pick(s) != null)
         .map((s) => ({
           t: window.ERPTime.formatShortDateTime(s.time_utc || s.time_local, ""),
+          ts: s.time_utc || s.time_local || "",
           v: Number(fm.pick(s)),
           step: s,
         }));
@@ -1300,10 +1421,16 @@
       const avgV = vals.length ? (vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1) : "-";
       const curV = curStep && fm.pick(curStep) != null ? Number(fm.pick(curStep)).toFixed(1) : (vals[0] != null ? vals[0].toFixed(1) : "-");
 
-      if ($("apiModuleMetricTitle")) $("apiModuleMetricTitle").innerHTML = `<i data-lucide="cloud-sun-rain"></i><span title="${fm.tooltip}">1 Bảng dữ liệu + 1 Đồ thị — Dự báo · ${fm.title}</span>`;
-      if ($("apiModuleMetricStats")) {
-        $("apiModuleMetricStats").innerHTML = `<span class="stat-pill">Hiện tại <strong>${curV} ${fm.unit}</strong></span><span class="stat-pill">Min <strong>${minV}</strong></span><span class="stat-pill">TB <strong>${avgV}</strong></span><span class="stat-pill">Max <strong>${maxV}</strong></span>`;
-      }
+      if ($("apiModuleMetricTitle")) $("apiModuleMetricTitle").innerHTML = `<i data-lucide="cloud-sun-rain"></i><span title="${escapeHtml(fm.tooltip)}">1 Bảng dữ liệu + 1 Đồ thị — Dự báo · ${escapeHtml(fm.title)}</span>`;
+      const updateApiFcStats = (ws) => {
+        if (!$("apiModuleMetricStats")) return;
+        const mn = ws && ws.min != null ? Number(ws.min).toFixed(1) : minV;
+        const av = ws && ws.avg != null ? Number(ws.avg).toFixed(1) : avgV;
+        const mx = ws && ws.max != null ? Number(ws.max).toFixed(1) : maxV;
+        const ptsBadge = ws && ws.count != null ? `<span class="stat-pill">${escapeHtml(`${ws.count}${ws.total ? "/" + ws.total : ""} pts`)}</span>` : "";
+        $("apiModuleMetricStats").innerHTML = `<span class="stat-pill">Hiện tại <strong>${escapeHtml(curV)} ${escapeHtml(fm.unit)}</strong></span><span class="stat-pill">Min <strong>${escapeHtml(mn)}</strong></span><span class="stat-pill">TB <strong>${escapeHtml(av)}</strong></span><span class="stat-pill">Max <strong>${escapeHtml(mx)}</strong></span>${ptsBadge}`;
+      };
+      updateApiFcStats({ min: vals.length ? Math.min(...vals) : null, avg: vals.length ? (vals.reduce((a, b) => a + b, 0) / vals.length) : null, max: vals.length ? Math.max(...vals) : null, count: Math.min(fcPoints.length, 36), total: Math.min(fcPoints.length, 36) });
       if ($("apiModuleChartHeader")) {
         $("apiModuleChartHeader").textContent = `${fm.title} (${fm.unit})`;
         $("apiModuleChartHeader").title = fm.tooltip;
@@ -1323,33 +1450,60 @@
       state.apiModulePage = safePage;
       const pageRows = fcPoints.slice((safePage - 1) * API_MODULE_PAGE_SIZE, safePage * API_MODULE_PAGE_SIZE);
 
-      $("apiModuleTableHead").innerHTML = `<tr><th>Thời gian (UTC+7)</th><th title="Trạng thái thời tiết tổng hợp">Thời tiết</th><th title="${fm.tooltip}">${fm.title}</th><th>Đơn vị</th><th title="Lượng mưa trong 1 giờ">Lượng mưa (1 giờ)</th><th title="Tốc độ gió trung bình">Tốc độ gió TB</th></tr>`;
+      $("apiModuleTableHead").innerHTML = `<tr><th>Thời gian (UTC+7)</th><th title="Trạng thái thời tiết tổng hợp">Thời tiết</th><th title="${escapeHtml(fm.tooltip)}">${escapeHtml(fm.title)}</th><th>Đơn vị</th><th title="Lượng mưa trong 1 giờ">Lượng mưa (1 giờ)</th><th title="Tốc độ gió trung bình">Tốc độ gió TB</th></tr>`;
       $("apiModuleTableBody").innerHTML = pageRows.map((pt) => {
         const st = pt.step;
         const rainStr = st.precipitation_1h != null ? `${Number(st.precipitation_1h).toFixed(1)} mm` : "-";
         const windStr = st.wind_speed != null ? `${Number(st.wind_speed).toFixed(1)} km/h` : "-";
         return `<tr>
-          <td data-label="Thời gian (UTC+7)">${pt.t}</td>
+          <td data-label="Thời gian (UTC+7)">${escapeHtml(pt.t)}</td>
           <td data-label="Thời tiết">${window.ERPIcons.weatherSymbolBadgeHtml(st.symbol)}</td>
-          <td data-label="${fm.title}"><strong>${pt.v.toFixed(1)}</strong></td>
-          <td data-label="Đơn vị">${fm.unit}</td>
-          <td data-label="Lượng mưa (1 giờ)">${rainStr}</td>
-          <td data-label="Tốc độ gió TB">${windStr}</td>
+          <td data-label="${escapeHtml(fm.title)}"><strong>${pt.v.toFixed(1)}</strong></td>
+          <td data-label="Đơn vị">${escapeHtml(fm.unit)}</td>
+          <td data-label="Lượng mưa (1 giờ)">${escapeHtml(rainStr)}</td>
+          <td data-label="Tốc độ gió TB">${escapeHtml(windStr)}</td>
         </tr>`;
       }).join("") || `<tr><td colspan="6">Không có bản ghi dự báo cho thông số này</td></tr>`;
 
-      const chartPts = fcPoints.slice(0, 36).map((p) => ({ t: p.t.slice(-5), v: p.v }));
+      const chartPts = fcPoints.slice(0, 36).map((p) => ({ t: p.t.slice(-5), ts: p.ts, v: p.v }));
       window.ERPCharts.renderRealtimeSeries($("apiModuleChartCanvas"), $("apiModuleChartTooltip"), {
         height: 290,
         chartType: fm.chartType || "line",
+        unit: fm.unit,
+        stateKey: `apimod:fc:${state.projectId}:${state.apiModuleForecastMetric}`,
         series: chartPts.length ? [{ label: fm.title, unit: fm.unit, color: fm.color, points: chartPts }] : [],
         emptyText: "Chưa có dữ liệu chuỗi dự báo...",
+        onWindowStats: updateApiFcStats,
       });
     }
 
     const share = resolveCurrentModuleShare();
     if ($("apiModuleApiUrlPreview")) $("apiModuleApiUrlPreview").textContent = share.apiUrl;
     if ($("apiModulePageUrlPreview")) $("apiModulePageUrlPreview").textContent = share.pageUrl;
+    const tokenParts = String(share.pageUrl || "").split("/").filter(Boolean);
+    const activeTokenVal = tokenParts.length ? tokenParts[tokenParts.length - 1] : "";
+    const genBadge = $("apiTokenGenBadge");
+    if (genBadge && genBadge.parentNode) {
+      let tokCopyBtn = $("copyApiTokenBtn");
+      if (!tokCopyBtn) {
+        tokCopyBtn = document.createElement("button");
+        tokCopyBtn.id = "copyApiTokenBtn";
+        tokCopyBtn.type = "button";
+        tokCopyBtn.className = "ux u008-btn u008-btn--xs";
+        tokCopyBtn.setAttribute("aria-label", "Sao chép API Token");
+        tokCopyBtn.setAttribute("title", "Sao chép API Token");
+        tokCopyBtn.setAttribute("data-copied-label", "Đã sao chép");
+        genBadge.insertAdjacentElement("afterend", tokCopyBtn);
+        if (window.ERPCopyButton && typeof window.ERPCopyButton.bind === "function") {
+          window.ERPCopyButton.bind(tokCopyBtn, {
+            onCopy: (text) => notifyToast("success", "Đã sao chép API Token", text),
+          });
+        }
+      }
+      tokCopyBtn.setAttribute("data-copy-text", activeTokenVal);
+      tokCopyBtn.hidden = !activeTokenVal || activeTokenVal === "modules";
+    }
+    renderTokenGovernance();
     if (state.activeTab === "api-module") syncBrowserUrl("api-module", { replace: true });
     window.ERPIcons.refresh();
   }
@@ -1438,17 +1592,318 @@
     $("auditBody").innerHTML = auditSlice.map((e) => `
       <tr>
         <td data-label="Timestamp (UTC+7)" class="tabular-nums">${window.ERPTime.formatDateTime(e.timestamp_utc, "-")}</td>
-        <td data-label="Actor">${e.actor}</td>
-        <td data-label="Action"><strong>${e.action}</strong></td>
-        <td data-label="Resource">${e.resource_type}:${e.resource_id}</td>
-        <td data-label="Correlation ID"><code>${(e.correlation_id || "").slice(0, 12)}</code></td>
-        <td data-label="Chain Hash"><code title="${e.entry_hash || ""}">${e.entry_hash ? e.entry_hash.slice(0, 12) + "…" : "-"}</code></td>
-        <td data-label="Details">${e.details}</td>
+        <td data-label="Actor">${escapeHtml(e.actor)}</td>
+        <td data-label="Action"><strong>${escapeHtml(e.action)}</strong></td>
+        <td data-label="Resource">${escapeHtml(e.resource_type)}:${escapeHtml(e.resource_id)}</td>
+        <td data-label="Correlation ID"><code>${escapeHtml((e.correlation_id || "").slice(0, 12))}</code></td>
+        <td data-label="Chain Hash"><code title="${escapeHtml(e.entry_hash || "")}">${escapeHtml(e.entry_hash ? e.entry_hash.slice(0, 12) + "…" : "-")}</code></td>
+        <td data-label="Details">${escapeHtml(e.details)}</td>
       </tr>
     `).join("") || '<tr><td colspan="7">No audit events recorded yet</td></tr>';
   }
 
-  function rerenderAllViews() {
+  function renderTokenGovernance() {
+    const pol = state.tokenPolicy || { generation: 1, ttl_days: 7, auto_rotate_enabled: true };
+    const gen = Number(pol.generation || 1);
+    const ttl = Number(pol.ttl_days ?? 7);
+    const autoOn = Boolean(pol.auto_rotate_enabled) && ttl > 0;
+
+    if ($("apiTokenGenBadge")) {
+      $("apiTokenGenBadge").textContent = autoOn ? `Gen #${gen} · TTL ${ttl}d` : `Gen #${gen} · Thủ công`;
+    }
+    if ($("tokenPolicyGenBadge")) {
+      $("tokenPolicyGenBadge").textContent = `Gen #${gen}`;
+    }
+    if ($("tokenPolicyAutoBadge")) {
+      $("tokenPolicyAutoBadge").className = `badge ${autoOn ? "badge-ok" : "badge-warn"} tabular-nums`;
+      $("tokenPolicyAutoBadge").textContent = autoOn ? `AUTO ${ttl}d` : "THỦ CÔNG";
+    }
+    if ($("tokenRotatedAtVal")) {
+      $("tokenRotatedAtVal").textContent = window.ERPTime.formatDateTime(pol.rotated_at_utc, "-");
+    }
+    if ($("tokenNextRotationVal")) {
+      $("tokenNextRotationVal").textContent = autoOn && pol.next_rotation_utc
+        ? window.ERPTime.formatDateTime(pol.next_rotation_utc, "-")
+        : "Chỉ reset thủ công";
+    }
+    if ($("tokenUpdatedByVal")) {
+      $("tokenUpdatedByVal").textContent = pol.updated_by || "-";
+    }
+    const ttlSel = $("tokenTtlSelect");
+    if (ttlSel && document.activeElement !== ttlSel) {
+      const targetVal = String(autoOn ? ttl : 0);
+      if (!Array.from(ttlSel.options).some((opt) => opt.value === targetVal)) {
+        const opt = document.createElement("option");
+        opt.value = targetVal;
+        opt.textContent = `${targetVal} ngày (Tùy chỉnh)`;
+        ttlSel.appendChild(opt);
+      }
+      ttlSel.value = targetVal;
+    }
+
+    const histBody = $("tokenHistoryBody");
+    if (histBody) {
+      const rows = state.tokenHistory || [];
+      histBody.innerHTML = rows.map((ev) => {
+        const trig = String(ev.trigger_type || "").toUpperCase();
+        const trigBadgeClass = trig.includes("MANUAL") ? "badge-warn" : trig.includes("AUTO") ? "badge-info" : "badge-ok";
+        return `
+          <tr>
+            <td data-label="Thời gian (UTC+7)" class="tabular-nums">${escapeHtml(window.ERPTime.formatDateTime(ev.rotated_at_utc, "-"))}</td>
+            <td data-label="Generation" class="tabular-nums"><strong>Gen #${Number(ev.generation || 1)}</strong></td>
+            <td data-label="Loại"><span class="badge ${trigBadgeClass}">${escapeHtml(trig || "-")}</span></td>
+            <td data-label="Người thực hiện">${escapeHtml(ev.actor || "-")}</td>
+            <td data-label="Lý do">${escapeHtml(ev.reason || "-")}</td>
+          </tr>
+        `;
+      }).join("") || '<tr><td colspan="5">Chưa có lịch sử reset token</td></tr>';
+    }
+  }
+
+  async function loadTokenPolicy() {
+    const polRes = await api("/api/erp/v1/tokens/policy").catch(() => null);
+    if (polRes) {
+      state.tokenPolicy = polRes.policy || null;
+      state.tokenHistory = polRes.history || [];
+      renderTokenGovernance();
+    }
+    return polRes;
+  }
+
+  let accessFetchSeq = 0;
+
+  function buildAccessSummaryUrl() {
+    const devPage = Math.max(1, Number(state.accessDevicesPage) || 1);
+    const logPage = Math.max(1, Number(state.accessLogsPage) || 1);
+    return `/api/erp/v1/access/summary?devices_page=${devPage}&devices_page_size=${ACCESS_PAGE_SIZE}&logs_page=${logPage}&logs_page_size=${ACCESS_PAGE_SIZE}`;
+  }
+
+  async function loadAccessSummary(opts = {}) {
+    const seq = ++accessFetchSeq;
+    try {
+      const acc = await api(buildAccessSummaryUrl());
+      if (seq !== accessFetchSeq) return null;
+      state.accessSummary = acc;
+      renderAccessMonitor(opts);
+      window.ERPIcons.refresh();
+      return acc;
+    } catch (err) {
+      console.error(err);
+      return null;
+    }
+  }
+
+  function renderAccessMonitor(opts = {}) {
+    const sum = state.accessSummary || {};
+    const totalHits = Number(sum.total_hits || 0);
+    const uniqueDevices = Number(sum.unique_devices || 0);
+    const macKnown = Number(sum.mac_known_devices || 0);
+    const deniedHits = Number(sum.denied_hits || 0);
+
+    if ($("accessSummaryBadge")) $("accessSummaryBadge").textContent = `${totalHits} lượt`;
+    setRollingKpiValue($("accessTotalHits"), totalHits, "Tổng lượt truy cập");
+    setRollingKpiValue($("accessUniqueDevices"), uniqueDevices, "Thiết bị duy nhất");
+    setRollingKpiValue($("accessMacKnown"), macKnown, "Xác định được MAC");
+    setRollingKpiValue($("accessDeniedHits"), deniedHits, "Lượt bị từ chối");
+
+    const devs = (sum.devices || []).slice(0, ACCESS_PAGE_SIZE);
+    const devTotal = Number(sum.devices_pagination?.total_count ?? (sum.devices || []).length);
+    const devPageSize = Number(sum.devices_pagination?.page_size || ACCESS_PAGE_SIZE);
+    const devTotalPages = Number(sum.devices_pagination?.total_pages ?? (devTotal > 0 ? Math.ceil(devTotal / devPageSize) : 0));
+
+    const logs = (sum.recent_logs || []).slice(0, ACCESS_PAGE_SIZE);
+    const logTotal = Number(sum.logs_pagination?.total_count ?? (sum.recent_logs || []).length);
+    const logPageSize = Number(sum.logs_pagination?.page_size || ACCESS_PAGE_SIZE);
+    const logTotalPages = Number(sum.logs_pagination?.total_pages ?? (logTotal > 0 ? Math.ceil(logTotal / logPageSize) : 0));
+
+    let needsClampedRefetch = false;
+    if (devTotal > 0 && state.accessDevicesPage > devTotalPages) {
+      state.accessDevicesPage = Math.max(1, devTotalPages);
+      needsClampedRefetch = true;
+    }
+    if (logTotal > 0 && state.accessLogsPage > logTotalPages) {
+      state.accessLogsPage = Math.max(1, logTotalPages);
+      needsClampedRefetch = true;
+    }
+
+    const safeDevPage = renderTablePagination(
+      $("accessDevicesPagination"),
+      devTotal,
+      state.accessDevicesPage,
+      ACCESS_PAGE_SIZE,
+      (nextPage) => {
+        state.accessDevicesPage = nextPage;
+        loadAccessSummary();
+      }
+    );
+    state.accessDevicesPage = safeDevPage;
+
+    const devBody = $("accessDevicesBody");
+    if (devBody) {
+      devBody.innerHTML = devs.map((d) => {
+        const copyVal = String(d.mac_address || d.device_fingerprint || d.device_key || "").trim();
+        const copyBtnHtml = copyVal
+          ? ` <button type="button" class="ux u008-btn u008-btn--xs" data-copy-text="${escapeHtml(copyVal)}" aria-label="Sao chép MAC / ID thiết bị" title="Sao chép MAC / ID thiết bị"></button>`
+          : "";
+        const macText = d.mac_address
+          ? `<span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;"><strong>${escapeHtml(d.mac_address)}</strong>${copyBtnHtml}</span><div class="kpi-sub">${escapeHtml(d.mac_source || "MAC")} · <code>${escapeHtml((d.device_fingerprint || d.device_key || "").slice(0, 12))}</code></div>`
+          : `<span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;"><code>${escapeHtml(d.device_fingerprint || d.device_key || "-")}</code>${copyBtnHtml}</span><div class="kpi-sub">${escapeHtml(d.mac_source || "INTERNET_FINGERPRINT")}</div>`;
+        const seenAt = window.ERPTime.formatDateTime(d.last_seen_utc, "-");
+        const rel = formatRelativeAge(d.last_seen_utc);
+        const deniedVal = Number(d.denied_hits || 0);
+        return `
+          <tr>
+            <td data-label="MAC / Vân tay thiết bị">${macText}</td>
+            <td data-label="IP &amp; Thiết bị"><strong>${escapeHtml(d.client_ip || "-")}</strong><div class="kpi-sub">${escapeHtml(d.device_label || d.user_agent || "-")}</div></td>
+            <td data-label="API Page / Data" class="tabular-nums">${Number(d.page_hits || 0)} Page / ${Number(d.api_hits || 0)} Data</td>
+            <td data-label="Từ chối" class="tabular-nums">${deniedVal > 0 ? `<span class="badge badge-danger">${deniedVal}</span>` : "0"}</td>
+            <td data-label="Truy cập gần nhất (UTC+7)" class="tabular-nums">${escapeHtml(seenAt)}${rel ? `<div class="kpi-sub">${escapeHtml(rel)}</div>` : ""}</td>
+            <td data-label="Tổng lượt" class="tabular-nums"><strong>${Number(d.access_count || 0)}</strong></td>
+          </tr>
+        `;
+      }).join("") || '<tr><td colspan="6">Chưa ghi nhận thiết bị truy cập API Page / API Data</td></tr>';
+      if (window.ERPCopyButton && typeof window.ERPCopyButton.bind === "function") {
+        const devCopyBinding = window.ERPCopyButton.bind(devBody, {
+          onCopy: (text) => notifyToast("success", "Đã sao chép MAC / ID thiết bị", text),
+        });
+        if (devCopyBinding && typeof devCopyBinding.refresh === "function") devCopyBinding.refresh();
+      }
+    }
+
+    const safeLogPage = renderTablePagination(
+      $("accessLogsPagination"),
+      logTotal,
+      state.accessLogsPage,
+      ACCESS_PAGE_SIZE,
+      (nextPage) => {
+        state.accessLogsPage = nextPage;
+        loadAccessSummary();
+      }
+    );
+    state.accessLogsPage = safeLogPage;
+
+    const logsBody = $("accessLogsBody");
+    if (logsBody) {
+      logsBody.innerHTML = logs.map((l) => {
+        const statusNum = Number(l.http_status || 200);
+        const statusBadge = statusNum >= 400 ? "badge-danger" : "badge-ok";
+        const typeBadge = l.resource_type === "API_PAGE" ? "badge-ok" : "badge-info";
+        const fullDevId = String(l.mac_address || l.device_fingerprint || l.device_key || "").trim();
+        const devId = l.mac_address || (l.device_fingerprint || l.device_key || "-").slice(0, 14);
+        const logCopyBtn = fullDevId
+          ? ` <button type="button" class="ux u008-btn u008-btn--xs" data-copy-text="${escapeHtml(fullDevId)}" aria-label="Sao chép MAC / Device ID" title="Sao chép MAC / Device ID"></button>`
+          : "";
+        return `
+          <tr>
+            <td data-label="Thời gian (UTC+7)" class="tabular-nums">${escapeHtml(window.ERPTime.formatDateTime(l.accessed_at_utc, "-"))}</td>
+            <td data-label="Loại"><span class="badge ${typeBadge}">${escapeHtml(l.resource_type || "-")}</span></td>
+            <td data-label="MAC / Device ID"><span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;"><code>${escapeHtml(devId)}</code>${logCopyBtn}</span></td>
+            <td data-label="Client IP">${escapeHtml(l.client_ip || "-")}</td>
+            <td data-label="Tài nguyên"><div>${escapeHtml(l.resource_name || "-")}</div><code class="kpi-sub">${escapeHtml(l.resource_path || "")}</code></td>
+            <td data-label="Trạng thái"><span class="badge ${statusBadge} tabular-nums">${statusNum} · Gen #${Number(l.token_generation || 1)}</span></td>
+          </tr>
+        `;
+      }).join("") || '<tr><td colspan="6">Chưa có lịch sử truy cập gần đây</td></tr>';
+      if (window.ERPCopyButton && typeof window.ERPCopyButton.bind === "function") {
+        const logCopyBinding = window.ERPCopyButton.bind(logsBody, {
+          onCopy: (text) => notifyToast("success", "Đã sao chép MAC / Device ID", text),
+        });
+        if (logCopyBinding && typeof logCopyBinding.refresh === "function") logCopyBinding.refresh();
+      }
+    }
+
+    if (needsClampedRefetch && !opts._clampedRetry) {
+      loadAccessSummary({ _clampedRetry: true });
+    }
+  }
+
+  async function loadDailyReports() {
+    const repRes = await api("/api/erp/v1/reports/daily").catch(() => null);
+    if (repRes) {
+      state.dailyReports = repRes;
+      renderDailyReports();
+    }
+    return repRes;
+  }
+
+  function renderDailyReports() {
+    const payload = state.dailyReports || {};
+    const mode = String(payload.mode || "DRY_RUN_PREVIEW");
+    const schedule = String(payload.schedule_vn || "07:00 UTC+7");
+    const reports = payload.reports || [];
+
+    if ($("dailyReportModeBadge")) {
+      $("dailyReportModeBadge").className = `badge ${mode === "SMTP_ACTIVE" ? "badge-ok" : "badge-warn"}`;
+      $("dailyReportModeBadge").textContent = mode;
+    }
+    if ($("dailyReportScheduleBadge")) {
+      $("dailyReportScheduleBadge").textContent = schedule;
+    }
+
+    const repBody = $("dailyReportsBody");
+    if (repBody) {
+      repBody.innerHTML = reports.map((rep) => {
+        const isErr = Boolean(rep.error_message);
+        const stBadge = isErr
+          ? `<span class="badge badge-danger">LỖI GỬI</span>`
+          : rep.delivery_mode === "SMTP_SENT"
+            ? `<span class="badge badge-ok">SMTP SENT</span>`
+            : `<span class="badge badge-info">${escapeHtml(rep.delivery_mode || "DRY_RUN_PREVIEW")}</span>`;
+        return `
+          <tr class="clickable-row" data-report-id="${escapeHtml(rep.id)}">
+            <td data-label="Thời gian gửi (UTC+7)" class="tabular-nums">${escapeHtml(window.ERPTime.formatDateTime(rep.sent_at_utc, "-"))}</td>
+            <td data-label="Ngày (VN)" class="tabular-nums">${escapeHtml(rep.report_date_vn || "-")}</td>
+            <td data-label="Chế độ"><span class="badge badge-muted">${escapeHtml(rep.delivery_mode || mode)}</span></td>
+            <td data-label="Tổng / Page / Data" class="tabular-nums">${Number(rep.total_hits || 0)} / ${Number(rep.page_hits || 0)} / ${Number(rep.api_hits || 0)}</td>
+            <td data-label="Thiết bị" class="tabular-nums">${Number(rep.unique_devices || 0)}</td>
+            <td data-label="Trạng thái / Tiêu đề">${stBadge}<div class="kpi-sub">${escapeHtml(rep.error_message || rep.subject || "-")}</div></td>
+          </tr>
+        `;
+      }).join("") || '<tr><td colspan="6">Chưa có báo cáo email nào được tạo</td></tr>';
+    }
+
+    const frame = $("dailyReportPreviewFrame");
+    if (frame) {
+      const selected = reports.find((r) => r.id === state.selectedReportId) || reports[0];
+      if (selected && selected.body_html) {
+        frame.srcdoc = selected.body_html;
+      } else {
+        frame.srcdoc = `<!DOCTYPE html><html lang="vi"><body style="font-family:Inter,system-ui,sans-serif;padding:20px;color:#334155;background:#ffffff;margin:0;"><p style="margin:0;font-size:14px;">Chưa có báo cáo nào. Nhấn <strong>Tạo / Gửi Báo Cáo Thử Ngay</strong> để xem trước nội dung email báo cáo 07:00 UTC+7.</p></body></html>`;
+      }
+    }
+  }
+
+  function renderPhase2Governance(opts = {}) {
+    renderTokenGovernance();
+    if (!opts.skipAccessMonitor) {
+      renderAccessMonitor();
+    }
+    renderDailyReports();
+  }
+
+  async function refreshPhase2Governance() {
+    const accessSeq = ++accessFetchSeq;
+    const [polRes, accRes, repRes] = await Promise.all([
+      api("/api/erp/v1/tokens/policy").catch(() => null),
+      api(buildAccessSummaryUrl()).catch(() => null),
+      api("/api/erp/v1/reports/daily").catch(() => null),
+    ]);
+    if (polRes) {
+      state.tokenPolicy = polRes.policy || null;
+      state.tokenHistory = polRes.history || [];
+    }
+    const isCurrentAccess = accessSeq === accessFetchSeq;
+    if (accRes && isCurrentAccess) {
+      state.accessSummary = accRes;
+    }
+    if (repRes) {
+      state.dailyReports = repRes;
+    }
+    renderPhase2Governance({ skipAccessMonitor: !isCurrentAccess });
+    window.ERPIcons.refresh();
+  }
+
+  function rerenderAllViews(opts = {}) {
     if (!state.dash) return;
     renderOverview(state.dash);
     renderTelemetry(state.dash);
@@ -1456,6 +1911,7 @@
     renderFieldsAndAssets(state.fields, state.assets, state.dash.providers || []);
     renderAlertsOnly(state.incidents, state.policies, state.alertHistory);
     renderAudit(state.audit, state.security || state.dash.security || {});
+    renderPhase2Governance(opts);
     renderApiModuleDevice();
 
     const mapPayload = {
@@ -1477,12 +1933,13 @@
 
     const sel = $("projectSelect");
     if (sel.options.length !== (dash.projects || []).length) {
-      sel.innerHTML = (dash.projects || []).map((p) => `<option value="${p.id}">${formatWorkspaceLabel(p)}</option>`).join("");
+      sel.innerHTML = (dash.projects || []).map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(formatWorkspaceLabel(p))}</option>`).join("");
     }
     sel.value = state.projectId;
 
     const pq = `?project_id=${encodeURIComponent(state.projectId)}`;
-    const [fields, assets, policies, alertHistory, incidents, forecast, audit, hist, sec, modCatalog] = await Promise.all([
+    const accessSeq = ++accessFetchSeq;
+    const [fields, assets, policies, alertHistory, incidents, forecast, audit, hist, sec, modCatalog, tokenPol, accessSum, dailyRep] = await Promise.all([
       api(`/api/erp/v1/fields${pq}`),
       api(`/api/erp/v1/assets${pq}`),
       api(`/api/erp/v1/alerts/policies${pq}`),
@@ -1493,6 +1950,9 @@
       api(`/api/erp/v1/telemetry/history${pq}&hours=24`).catch(() => ({ data: [] })),
       api(`/api/erp/v1/security/status`).catch(() => dash.security || null),
       api(`/api/tbsgagtech/v1/modules/catalog`).catch(() => ({ devices: [], forecasts: [] })),
+      api(`/api/erp/v1/tokens/policy`).catch(() => null),
+      api(buildAccessSummaryUrl()).catch(() => null),
+      api(`/api/erp/v1/reports/daily`).catch(() => null),
     ]);
 
     state.fields = fields.data || [];
@@ -1504,6 +1964,13 @@
     state.audit = audit.data || [];
     state.security = sec;
     state.moduleCatalog = modCatalog || { devices: [], forecasts: [] };
+    if (tokenPol) {
+      state.tokenPolicy = tokenPol.policy || null;
+      state.tokenHistory = tokenPol.history || [];
+    }
+    const isCurrentAccess = accessSeq === accessFetchSeq;
+    if (accessSum && isCurrentAccess) state.accessSummary = accessSum;
+    if (dailyRep) state.dailyReports = dailyRep;
 
     if (!state.routeApplied) {
       state.routeApplied = true;
@@ -1517,7 +1984,7 @@
     ingestHistoryReadings(hist.data || []);
     (dash.snapshots || []).forEach((s) => recordDeviceSnapshotSeries(s, []));
 
-    rerenderAllViews();
+    rerenderAllViews({ skipAccessMonitor: !isCurrentAccess });
   }
 
   function buildSearchCatalog() {
@@ -1574,9 +2041,28 @@
   }
 
   $("syncBtn").addEventListener("click", async () => {
-    try { await api("/api/erp/v1/sync/now", { method: "POST" }); }
-    catch (err) { $("errorBanner").textContent = `Manual sync error: ${err.message}`; $("errorBanner").style.display = "block"; }
-    await refreshAll();
+    const syncBtn = $("syncBtn");
+    if (syncBtn) syncBtn.disabled = true;
+    const toastId = notifyToast("loading", "Đang đồng bộ dữ liệu...", "Xiaoma IoT -> ERP");
+    try {
+      await api("/api/erp/v1/sync/now", { method: "POST" });
+      await refreshAll();
+      updateToast(toastId, {
+        type: "success",
+        message: "Đồng bộ hoàn tất",
+        detail: $("syncMeta")?.textContent || "Dữ liệu thiết bị & dự báo đã cập nhật",
+      });
+    } catch (err) {
+      $("errorBanner").textContent = `Manual sync error: ${err.message}`;
+      $("errorBanner").style.display = "block";
+      updateToast(toastId, {
+        type: "error",
+        message: "Đồng bộ thất bại",
+        detail: err.message,
+      });
+    } finally {
+      if (syncBtn) syncBtn.disabled = false;
+    }
   });
 
   $("themeBtn").addEventListener("click", () => {
@@ -1622,12 +2108,27 @@
   document.body.addEventListener("click", async (e) => {
     const btn = e.target.closest("button[data-act]");
     if (!btn) return;
-    await api(`/api/erp/v1/incidents/${btn.dataset.id}/${btn.dataset.act}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ actor: "erp-operator", notes: `Action ${btn.dataset.act} via ISO Dashboard` }),
-    });
-    await refreshAll();
+    const actionName = btn.dataset.act;
+    const toastId = notifyToast("loading", `Đang xử lý sự cố (${actionName})...`, btn.dataset.id || "");
+    try {
+      await api(`/api/erp/v1/incidents/${btn.dataset.id}/${actionName}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ actor: "erp-operator", notes: `Action ${actionName} via ISO Dashboard` }),
+      });
+      await refreshAll();
+      updateToast(toastId, {
+        type: "success",
+        message: `Đã cập nhật sự cố (${actionName})`,
+        detail: `Incident ${btn.dataset.id}`,
+      });
+    } catch (err) {
+      updateToast(toastId, {
+        type: "error",
+        message: `Không thể ${actionName} sự cố`,
+        detail: err.message,
+      });
+    }
   });
 
   const es = new EventSource("/api/erp/v1/events");
@@ -1644,11 +2145,14 @@
     window.ERPIcons.refresh();
   };
 
-  const copyUrlToClipboard = (btnEl, relativeUrl) => {
+  const copyUrlToClipboard = (btnEl, relativeUrl, toastLabel = "Đã sao chép liên kết") => {
     const full = `${window.location.origin}${relativeUrl}`;
-    if (navigator.clipboard && navigator.clipboard.writeText) {
+    if (window.ERPCopyButton && typeof window.ERPCopyButton.copy === "function") {
+      window.ERPCopyButton.copy(full).catch(() => {});
+    } else if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(full).catch(() => {});
     }
+    notifyToast("success", toastLabel, full);
     if (btnEl) {
       const span = btnEl.querySelector("span");
       const orig = span ? span.textContent : "";
@@ -1656,9 +2160,156 @@
       setTimeout(() => { if (span) span.textContent = orig; }, 1400);
     }
   };
-  if ($("copyApiUrlBtn")) $("copyApiUrlBtn").addEventListener("click", () => copyUrlToClipboard($("copyApiUrlBtn"), resolveCurrentModuleShare().apiUrl));
-  if ($("copyPageUrlBtn")) $("copyPageUrlBtn").addEventListener("click", () => copyUrlToClipboard($("copyPageUrlBtn"), resolveCurrentModuleShare().pageUrl));
-  if ($("copyEmbedUrlBtn")) $("copyEmbedUrlBtn").addEventListener("click", () => copyUrlToClipboard($("copyEmbedUrlBtn"), resolveCurrentModuleShare().embedUrl));
+  if ($("copyApiUrlBtn")) $("copyApiUrlBtn").addEventListener("click", () => copyUrlToClipboard($("copyApiUrlBtn"), resolveCurrentModuleShare().apiUrl, "Đã sao chép API URL"));
+  if ($("copyPageUrlBtn")) $("copyPageUrlBtn").addEventListener("click", () => copyUrlToClipboard($("copyPageUrlBtn"), resolveCurrentModuleShare().pageUrl, "Đã sao chép ISO Page URL"));
+  if ($("copyEmbedUrlBtn")) $("copyEmbedUrlBtn").addEventListener("click", () => copyUrlToClipboard($("copyEmbedUrlBtn"), resolveCurrentModuleShare().embedUrl, "Đã sao chép Embed URL"));
+
+  function setTokenFeedback(msg, isError = false) {
+    const fb = $("tokenActionFeedback");
+    if (!fb) return;
+    fb.className = `kpi-sub phase2-feedback ${isError ? "err" : "ok"}`;
+    fb.textContent = msg;
+  }
+
+  async function handleSaveTokenPolicy() {
+    const ttlDays = Number($("tokenTtlSelect")?.value ?? 7);
+    const btn = $("saveTokenPolicyBtn");
+    if (btn) btn.disabled = true;
+    const toastId = notifyToast("loading", "Đang lưu chu kỳ Reset Token...", ttlDays > 0 ? `Mỗi ${ttlDays} ngày` : "Chỉ reset thủ công");
+    try {
+      const res = await api("/api/erp/v1/tokens/policy", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ttl_days: ttlDays, auto_rotate_enabled: ttlDays > 0 }),
+      });
+      if (res?.policy) state.tokenPolicy = res.policy;
+      const msg = ttlDays > 0
+        ? `Đã lưu chu kỳ tự động reset: mỗi ${ttlDays} ngày (Gen #${res?.policy?.generation || state.tokenPolicy?.generation || 1}).`
+        : `Đã tắt tự động reset — chuyển sang chế độ chỉ reset thủ công.`;
+      setTokenFeedback(msg);
+      await refreshAll();
+      updateToast(toastId, {
+        type: "success",
+        message: "Đã lưu chu kỳ Reset Token",
+        detail: msg,
+      });
+    } catch (err) {
+      setTokenFeedback(`Không thể lưu chu kỳ token: ${err.message}`, true);
+      updateToast(toastId, {
+        type: "error",
+        message: "Không thể lưu chu kỳ token",
+        detail: err.message,
+      });
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function handleRotateTokenNow(triggerBtn) {
+    if (triggerBtn) triggerBtn.disabled = true;
+    const span = triggerBtn ? triggerBtn.querySelector("span") : null;
+    const origText = span ? span.textContent : "";
+    const toastId = notifyToast("loading", "Đang reset toàn bộ Token API...", "Vô hiệu hóa các URL cũ");
+    try {
+      const res = await api("/api/erp/v1/tokens/rotate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "Manual reset from Module Xiaoma UI" }),
+      });
+      if (res?.policy) state.tokenPolicy = res.policy;
+      const newGen = res?.policy?.generation || state.tokenPolicy?.generation || "";
+      setTokenFeedback(`Đã reset toàn bộ Token API sang Gen #${newGen}. Các URL cũ đã bị vô hiệu hóa.`);
+      await refreshAll();
+      updateToast(toastId, {
+        type: "success",
+        message: `Đã reset Token API → Gen #${newGen}`,
+        detail: "Các URL cũ đã bị vô hiệu hóa",
+      });
+      if (span) {
+        span.textContent = `Gen #${newGen} OK`;
+        setTimeout(() => { span.textContent = origText; }, 1600);
+      }
+    } catch (err) {
+      setTokenFeedback(`Không thể reset token: ${err.message}`, true);
+      updateToast(toastId, {
+        type: "error",
+        message: "Không thể reset Token API",
+        detail: err.message,
+      });
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
+  }
+
+  if ($("saveTokenPolicyBtn")) $("saveTokenPolicyBtn").addEventListener("click", handleSaveTokenPolicy);
+  if ($("rotateTokenNowBtn")) $("rotateTokenNowBtn").addEventListener("click", () => handleRotateTokenNow($("rotateTokenNowBtn")));
+  if ($("quickRotateTokenBtn")) $("quickRotateTokenBtn").addEventListener("click", () => handleRotateTokenNow($("quickRotateTokenBtn")));
+
+  if ($("refreshAccessBtn")) {
+    $("refreshAccessBtn").addEventListener("click", async () => {
+      const btn = $("refreshAccessBtn");
+      btn.disabled = true;
+      try {
+        await loadAccessSummary();
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
+  if ($("sendDailyReportBtn")) {
+    $("sendDailyReportBtn").addEventListener("click", async () => {
+      const btn = $("sendDailyReportBtn");
+      const span = btn.querySelector("span");
+      const orig = span ? span.textContent : "";
+      btn.disabled = true;
+      if (span) span.textContent = "Đang tạo báo cáo...";
+      const toastId = notifyToast("loading", "Đang tạo / gửi báo cáo Email...", "07:00 UTC+7");
+      try {
+        const res = await api("/api/erp/v1/reports/send-now", { method: "POST" });
+        if (res?.report?.id) state.selectedReportId = res.report.id;
+        if (res?.report?.body_html && $("dailyReportPreviewFrame")) {
+          $("dailyReportPreviewFrame").srcdoc = res.report.body_html;
+        }
+        await refreshAll();
+        const modeLabel = res?.report?.delivery_mode || "DRY_RUN_PREVIEW";
+        updateToast(toastId, {
+          type: "success",
+          message: "Đã tạo / xem trước báo cáo Email",
+          detail: `${modeLabel}${res?.report?.subject ? " · " + res.report.subject : ""}`,
+        });
+        if (span) {
+          span.textContent = "Đã tạo preview!";
+          setTimeout(() => { span.textContent = orig; }, 1600);
+        }
+      } catch (err) {
+        updateToast(toastId, {
+          type: "error",
+          message: "Lỗi tạo / gửi báo cáo Email",
+          detail: err.message,
+        });
+        if (span) {
+          span.textContent = `Lỗi: ${err.message}`;
+          setTimeout(() => { span.textContent = orig; }, 2200);
+        }
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
+  if ($("dailyReportsBody")) {
+    $("dailyReportsBody").addEventListener("click", (e) => {
+      const row = e.target.closest("tr[data-report-id]");
+      if (!row) return;
+      const repId = row.dataset.reportId;
+      const hit = (state.dailyReports?.reports || []).find((r) => r.id === repId);
+      if (hit && hit.body_html && $("dailyReportPreviewFrame")) {
+        state.selectedReportId = hit.id;
+        $("dailyReportPreviewFrame").srcdoc = hit.body_html;
+      }
+    });
+  }
   window.addEventListener("popstate", () => applyRouteFromLocation());
 
   let resizeTimer = null;
